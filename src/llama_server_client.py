@@ -1,0 +1,135 @@
+"""Generate with a GGUF model served by a local llama.cpp ``llama-server``.
+
+The Hugging Face processor still builds the prompt and decides the image size,
+so llama.cpp receives the same chat template, pixels, and visual token budget
+as the transformers path. Only the forward passes move to llama.cpp.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from PIL import Image
+
+DEFAULT_SERVER_URL = "http://127.0.0.1:8089"
+HF_IMAGE_PLACEHOLDER = "<|vision_start|><|image_pad|><|vision_end|>"
+
+
+class LlamaServerError(RuntimeError):
+    pass
+
+
+def _request_json(url: str, body: dict[str, Any] | None = None, timeout: float = 600) -> Any:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"} if data else {}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")[:500]
+        raise LlamaServerError(f"llama-server returned {error.code}: {detail}") from error
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        raise LlamaServerError(
+            f"Cannot reach llama-server at {url}. Start it with scripts\\start_llama_server.ps1."
+        ) from error
+
+
+def llama_server_available(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5) -> bool:
+    try:
+        return _request_json(f"{url}/health", timeout=timeout).get("status") == "ok"
+    except (LlamaServerError, ValueError, AttributeError):
+        return False
+
+
+def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5) -> str | None:
+    """Return the file name of the GGUF model the server holds, or None when it cannot be read."""
+    try:
+        model_path = _request_json(f"{url}/props", timeout=timeout).get("model_path") or ""
+    except (LlamaServerError, ValueError, AttributeError):
+        return None
+    return model_path.replace("\\", "/").rsplit("/", 1)[-1] or None
+
+
+def processor_image_size(processor: Any, image: Image.Image, max_pixels: int | None) -> tuple[int, int]:
+    """Return the (width, height) the Hugging Face processor would resize this image to."""
+
+    kwargs = {"max_pixels": max_pixels} if max_pixels else {}
+    grid = processor.image_processor(images=[image], return_tensors="pt", **kwargs)["image_grid_thw"]
+    _, grid_height, grid_width = (int(value) for value in grid[0])
+    patch = int(processor.image_processor.patch_size)
+    return grid_width * patch, grid_height * patch
+
+
+class LlamaServerModel:
+    """Stands in for the transformers model in ``predict_qwen3_vl``."""
+
+    def __init__(self, url: str = DEFAULT_SERVER_URL, *, props: dict[str, Any] | None = None, timeout: float = 600):
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+        props = props if props is not None else _request_json(f"{self.url}/props", timeout=30)
+        self.media_marker = props["media_marker"]
+        self.model_path = props.get("model_path", "")
+        # Requests the server decodes at the same time (scripts/start_llama_server.ps1 -Parallel).
+        self.slots = max(1, int(props.get("total_slots", 1)))
+        self.last_timings: dict[str, Any] = {}
+
+    def request_body(self, prompt: str, image_png: bytes, max_new_tokens: int) -> dict[str, Any]:
+        if prompt.count(HF_IMAGE_PLACEHOLDER) != 1:
+            raise ValueError("The prompt must contain exactly one image")
+        return {
+            "prompt": {
+                "prompt_string": prompt.replace(HF_IMAGE_PLACEHOLDER, self.media_marker),
+                "multimodal_data": [base64.b64encode(image_png).decode("ascii")],
+            },
+            "n_predict": max_new_tokens,
+            "samplers": ["top_k"],
+            "top_k": 1,
+            "temperature": 0,
+            "seed": 0,
+            "cache_prompt": False,
+        }
+
+    def generate_text_only(self, prompt: str, max_new_tokens: int) -> str:
+        """Greedy completion of a prompt without an image (same sampling as ``generate``)."""
+
+        if HF_IMAGE_PLACEHOLDER in prompt:
+            raise ValueError("Use generate() for prompts with an image")
+        body = {
+            "prompt": prompt,
+            "n_predict": max_new_tokens,
+            "samplers": ["top_k"],
+            "top_k": 1,
+            "temperature": 0,
+            "seed": 0,
+            "cache_prompt": False,
+        }
+        result = _request_json(f"{self.url}/completion", body, timeout=self.timeout)
+        return result["content"]
+
+    def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int) -> str:
+        max_pixels = getattr(getattr(processor, "image_processor", None), "max_pixels", None)
+        size = processor_image_size(processor, image, max_pixels)
+        resized = image.convert("RGB").resize(size, Image.BICUBIC)
+        buffer = io.BytesIO()
+        # Lossless either way; level 1 encodes about 3x faster than the default.
+        resized.save(buffer, format="PNG", compress_level=1)
+        started = time.perf_counter()
+        result = _request_json(
+            f"{self.url}/completion",
+            self.request_body(prompt, buffer.getvalue(), max_new_tokens),
+            timeout=self.timeout,
+        )
+        self.last_timings = {
+            **result.get("timings", {}),
+            "request_seconds": time.perf_counter() - started,
+            "image_size": list(size),
+        }
+        return result["content"]

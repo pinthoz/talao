@@ -1,0 +1,66 @@
+{
+  "source": "curated_deployment_aliases",
+  "policy": "production_only_not_used_by_benchmark_default",
+  "aliases": {
+    "h3 new hamburgology": [
+      "new hamburgology",
+      "h3 hamburgology",
+      "surpresa eficaz lda",
+      "surpresa eficaz, lda."
+    ],
+    "continente": [
+      "mh lamego",
+      "modelo continente hipermercados sa",
+      "modelo continente hipermercados s.a.",
+      "modelo continente supermercados sa",
+      "modelo continente supermercados s.a."
+    ],
+    "propel": [
+      "propel produtos de petroleo lda",
+      "propel, produtos de petroleo, lda.",
+      "propel, produtos de petroleo lda."
+    ],
+    "ultimo porto": [
+      "ultimo porto - rest. unip, lda",
+      "ultimo porto rest unip lda"
+    ],
+    "auto lis": [
+      "agem auto lis",
+      "garagem auto lis",
+      "lisboa automoveis da lis, lda."
+    ],
+    "bp": [
+      "tjser - combustiveis unipessoal, lda",
+      "tjser combustiveis unipessoal lda"
+    ],
+    "roque & sousa": [
+      "e.s. cova da piedade",
+      "e.s. covas da piedade"
+    ],
+    "power": [
+      "pasto da lourinha",
+      "pasto da lourinhã"
+    ],
+    "do zongwo": [
+      "do zenimundo",
+      "du zona mu"
+    ],
+    "emel-emp. publica": [
+      "emei emp. publica munic. estac. lisboa"
+    ],
+    "bricomarché": [
+      "brico"
+    ],
+    "estabelecimentos alfredo pires forra, lda": [
+      "instituto de estabelecimentos alfredo pires forra, lda"
+    ],
+    "cp comboios de portugal, e. p. e.": [
+      "combis de portugal, e.p.e.",
+      "cp - combicos de portugal, e.p.e.",
+      "cp - comboios de portugal, e.p.e."
+    ],
+    "airoferragens, lda": [
+      "aeroferragens, lda"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+# Serve a talão GGUF model with llama.cpp on port 8089. The app starts it by
+# itself when you pick a model; run it by hand to start with another one:
+#   .\scripts\start_llama_server.ps1 -Model models\v23b2\v23b2-q6_k.gguf -Mmproj models\v23b2\v23b2-mmproj-f16.gguf
+# Keep this window open; close it (or Ctrl+C) to free the GPU.
+param(
+    [string]$Model = "models\v21\v21-q6_k.gguf",
+    [string]$Mmproj = "models\v21\v21-mmproj-f16.gguf",
+    [int]$Port = 8089,
+    # Invoices processed at the same time. Two use the GPU better than one
+    # (generation is limited by memory bandwidth, not compute) and still fit 6 GB.
+    [ValidateRange(1, 4)][int]$Parallel = 2,
+    # 1024 image tokens (32x32 pixels each) cover the 1003520-pixel budget.
+    [ValidateRange(256, 4096)][int]$ImageMaxTokens = 1024,
+    [string]$LlamaCpp = "models\llama_cpp"
+)
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $Root
+$Server = Join-Path $LlamaCpp "bin\llama-server.exe"
+if (-not (Test-Path -LiteralPath $Server)) { throw "llama-server not found in $LlamaCpp; see README.md (Models)" }
+foreach ($Path in @($Model, $Mmproj)) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Missing $Path; see README.md (Models)" }
+}
+# One request needs at most about 1800 tokens (1024 image tokens, the prompt,
+# and 256 new tokens). The slots share one unified f16 cache.
+$Context = 4096 + 2048 * ($Parallel - 1) + [Math]::Max(0, $ImageMaxTokens - 1024)
+# The client sends images already resized by the Hugging Face processor, so
+# llama.cpp does not resize them as long as they fit $ImageMaxTokens.
+& $Server -m $Model --mmproj $Mmproj -ngl 99 -c $Context -np $Parallel --kv-unified `
+    --image-min-tokens 49 --image-max-tokens $ImageMaxTokens --host 127.0.0.1 --port $Port

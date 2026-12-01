@@ -1,0 +1,12 @@
+# Models, llama.cpp and caches (several GB; see README.md, "Models")
+models/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local configuration and logs
+.env
+.env.*
+*.log
