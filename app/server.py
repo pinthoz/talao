@@ -404,8 +404,17 @@ def main() -> None:
     mimetypes.add_type("text/javascript", ".js")
     mimetypes.add_type("image/svg+xml", ".svg")
     engine = Engine(args.llama_server_url)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(engine))
-    server.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        # On Windows SO_REUSEADDR lets a second server bind a port that is in
+        # use, and the first one keeps getting the requests; fail instead.
+        allow_reuse_address = sys.platform != "win32"
+        daemon_threads = True
+
+    try:
+        server = Server((args.host, args.port), make_handler(engine))
+    except OSError as error:
+        raise SystemExit(f"Port {args.port} is already in use ({error}). Close the other app, "
+                         f"or start this one with -Port <another port>.")
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"talão at http://{shown}:{args.port}  (llama-server: {args.llama_server_url})", flush=True)
     try:

@@ -60,8 +60,14 @@
         </label>
       </div>
       <figure class="photo" id="photo" hidden>
-        <div class="photo-frame"><img id="photoImg" alt="Fatura enviada"><i class="scan" aria-hidden="true"></i></div>
+        <div class="photo-frame">
+          <img id="photoImg" alt="Fatura enviada"><i class="scan" aria-hidden="true"></i>
+          <button class="loupe-button" id="loupeButton" type="button" aria-pressed="false" title="Pegar na lupa (L)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M15 15l6 6"/></svg>
+          </button>
+        </div>
         <figcaption id="photoCaption"></figcaption>
+        <p class="photo-hint" id="photoHint"></p>
       </figure>
     </section>
 
@@ -91,6 +97,15 @@
     <header><h2>arquivo</h2><button type="button" id="clearArchive">limpar</button></header>
     <ol id="archiveList"></ol>
   </section>
+
+  <div class="lens" id="lens" hidden></div>
+  <div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-label="Foto da fatura em tamanho grande">
+    <div class="viewer-bar">
+      <button type="button" id="viewerFit">ajustar ao ecrã</button>
+      <button type="button" id="viewerClose">fechar ✕</button>
+    </div>
+    <img id="viewerImg" alt="Fatura em tamanho grande">
+  </div>
 
   <script src="app.js"></script>
 </body>

@@ -129,6 +129,7 @@ function setStatus(html) { els.status.innerHTML = html; }
 
 function setState(state) {
   body.dataset.state = state;
+  if (state !== "done" && typeof setMagnifying === "function" && magnifying) setMagnifying(false);
   if (state !== "done") { clearTimeout(printTimer); body.classList.remove("printing"); }
   if (state !== "reading" && timer) { clearInterval(timer); timer = null; }
 }
@@ -182,7 +183,125 @@ function showPhoto(src, caption) {
   els.photoImg.src = src;
   els.photo.hidden = false;
   els.photoCaption.innerHTML = caption;
+  if (typeof magnifying !== "undefined" && magnifying) lens.style.backgroundImage = `url("${src}")`;
 }
+
+// ---------- the photo: a loupe to hold, and a full-size viewer ----------
+// The photo is always shown whole. The loupe button (or L) puts a loupe in
+// your hand: the pointer becomes a small loupe, and over the photo a real one
+// magnifies the photo itself (the full-resolution file, not the shrunken
+// picture); the wheel changes how much. On a touch screen the glass sits above
+// the finger, so the finger does not hide what it magnifies. Without the loupe,
+// a click (a tap) opens the photo at its own size, scrolling.
+const lens = $("#lens");
+const viewer = $("#viewer");
+const viewerImg = $("#viewerImg");
+const loupeButton = $("#loupeButton");
+const LENS_SIZE = 210;
+const LENS_BORDER = 5;
+const TOUCH_LIFT = 130; // px above the finger
+let zoom = 3;
+let lastLensEvent = null;
+let magnifying = false;
+
+function renderPhotoHint() {
+  const hint = $("#photoHint");
+  const touch = window.matchMedia?.("(pointer: coarse)").matches;
+  hint.textContent = magnifying
+    ? (touch ? "arrasta o dedo na foto · toca na lupa para a largar" : "roda para mais ou menos zoom · Esc ou L para largar a lupa")
+    : (touch ? "toca na lupa para ampliar · toca na foto para a ver em grande"
+             : "clica na lupa (ou L) para ampliar · clica na foto para a ver em grande");
+}
+
+function setMagnifying(on) {
+  magnifying = on;
+  body.classList.toggle("magnifying", on);
+  loupeButton.setAttribute("aria-pressed", String(on));
+  loupeButton.title = on ? "Largar a lupa (L)" : "Pegar na lupa (L)";
+  if (on) {
+    lens.style.setProperty("--lens", `${LENS_SIZE}px`);
+    lens.style.backgroundImage = `url("${els.photoImg.currentSrc || els.photoImg.src}")`;
+  } else {
+    lens.hidden = true;
+  }
+  renderPhotoHint();
+}
+
+function placeLens(event) {
+  const image = els.photoImg;
+  const box = image.getBoundingClientRect();
+  const lift = event.pointerType === "touch" ? TOUCH_LIFT : 0;
+  const x = event.clientX - box.left;
+  const y = event.clientY - lift - box.top;
+  if (!magnifying || !image.src || !viewer.hidden || x < 0 || y < 0 || x > box.width || y > box.height) {
+    lens.hidden = true;
+    return;
+  }
+  lastLensEvent = event;
+  lens.hidden = false;
+  lens.style.left = `${event.clientX}px`;
+  lens.style.top = `${event.clientY - lift}px`;
+  const centre = LENS_SIZE / 2 - LENS_BORDER;
+  lens.style.backgroundSize = `${box.width * zoom}px ${box.height * zoom}px`;
+  lens.style.backgroundPosition = `${centre - x * zoom}px ${centre - y * zoom}px`;
+  lens.dataset.zoom = `${String(Math.round(zoom * 10) / 10).replace(".", ",")}×`;
+}
+
+loupeButton.addEventListener("click", (event) => {
+  event.stopPropagation();
+  setMagnifying(!magnifying);
+});
+els.photoImg.addEventListener("pointerdown", (event) => {
+  if (!magnifying) return;
+  if (event.pointerType === "touch") {
+    try { els.photoImg.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  }
+  placeLens(event);
+});
+els.photoImg.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "touch" || event.buttons) placeLens(event);
+});
+els.photoImg.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") lens.hidden = true; });
+els.photoImg.addEventListener("pointerup", (event) => { if (event.pointerType === "touch") lens.hidden = true; });
+els.photoImg.addEventListener("wheel", (event) => {
+  if (!magnifying || lens.hidden) return;
+  event.preventDefault();
+  zoom = Math.min(8, Math.max(1.5, zoom * (event.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  placeLens(lastLensEvent || event);
+}, { passive: false });
+
+function openViewer() {
+  if (!els.photoImg.src) return;
+  lens.hidden = true;
+  viewerImg.src = els.photoImg.src;
+  viewer.classList.remove("fit");
+  $("#viewerFit").textContent = "ajustar ao ecrã";
+  viewer.hidden = false;
+  viewer.scrollTop = 0;
+  document.documentElement.style.overflow = "hidden";
+  $("#viewerClose").focus();
+}
+function closeViewer() {
+  viewer.hidden = true;
+  document.documentElement.style.overflow = "";
+}
+els.photoImg.addEventListener("click", () => { if (!magnifying) openViewer(); });
+viewerImg.addEventListener("click", closeViewer);
+$("#viewerClose").addEventListener("click", closeViewer);
+$("#viewerFit").addEventListener("click", () => {
+  const fit = viewer.classList.toggle("fit");
+  $("#viewerFit").textContent = fit ? "tamanho real" : "ajustar ao ecrã";
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !viewer.hidden) { closeViewer(); return; }
+  if (event.key === "Escape" && magnifying) { setMagnifying(false); return; }
+  const typing = event.target.closest?.("input, textarea, [contenteditable]");
+  if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "l" || event.key === "L")
+      && !els.photo.hidden && body.dataset.state !== "reading") {
+    setMagnifying(!magnifying);
+  }
+});
+renderPhotoHint();
 
 async function readFile(file) {
   if (!file) return;
