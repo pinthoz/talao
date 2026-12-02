@@ -8,7 +8,8 @@ Routes:
     /api/...          the page's own calls (not part of the API; may change):
                       reading, the model, the history (store.py) and spending
     /v1/...           the public API (app/api_v1.py; docs/API.md)
-    /docs             interactive API docs, /v1/openapi.json the schema
+    /docs             the API documentation (app/docs/index.html); /docs/swagger is FastAPI's
+                      Swagger UI, /v1/openapi.json the schema
 
 The reading itself is in engine.py; nothing here touches the model. Results are
 not stored on disk; the page keeps a short archive in the browser.
@@ -22,6 +23,7 @@ import logging
 import os
 import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,7 @@ from engine import DEFAULT_SERVER_URL, MAX_UPLOAD_BYTES, ApiError, Engine  # noq
 from store import Store, StoreError  # noqa: E402
 
 WEB_DIST = APP_DIR.parent / "web" / "dist"  # `npm run build` in web/
+DOCS_PAGE = APP_DIR / "docs" / "index.html"  # the API documentation, one file
 BUILD_MISSING = """<!doctype html><meta charset="utf-8"><title>talão</title>
 <body style="font:16px system-ui;margin:3rem;max-width:40rem">
 <h1>The page has not been built yet</h1>
@@ -101,10 +104,11 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         description="Reads Portuguese invoices and receipts from a photo, on this computer. Send an image; "
                     "get the seller, tax IDs, date, number, total, VAT and the purchased items with a "
                     "category each. See docs/API.md.",
-        docs_url="/docs",
+        docs_url="/docs/swagger",
         redoc_url=None,
         openapi_url="/v1/openapi.json",
     )
+    app.state.engine = engine  # main() starts the model through it
     origins = [origin.strip().rstrip("/") for origin in os.environ.get("TALAO_CORS_ORIGINS", "").split(",")
                if origin.strip()]
     if origins:
@@ -251,6 +255,12 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         return {"path": str(history.path), "bytes": size, "readings": history.search(limit=1)["total"]}
 
     # -- the public API ------------------------------------------------------------------
+    @app.get("/docs", include_in_schema=False)
+    @app.get("/docs/", include_in_schema=False)
+    def docs_page() -> FileResponse:
+        """The API documentation, in the app's own design (Swagger UI: /docs/swagger)."""
+        return FileResponse(DOCS_PAGE, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
     @app.get("/v1/health", response_model=api_v1.Health, tags=["v1"],
              summary="Is the app up, and is a model being served?")
     def health() -> dict[str, Any]:
@@ -329,6 +339,9 @@ def main() -> None:
     parser.add_argument("--llama-server-url", default=DEFAULT_SERVER_URL)
     parser.add_argument("--api-only", action="store_true",
                         help="Serve only the API (/v1), for a tunnel to the site; needs TALAO_API_KEY.")
+    parser.add_argument("--model", default="auto",
+                        help="Model to serve at start when none is: 'auto' (the one used last, V21 the first "
+                             "time), a model id (v21, v23b2, ...), or 'none'.")
     args = parser.parse_args()
     if args.api_only:
         if not api_v1.api_key():
@@ -360,8 +373,24 @@ def main() -> None:
     else:
         print(f"talão at http://{shown}:{args.port}  (API docs: http://{shown}:{args.port}/docs;"
               f" llama-server: {args.llama_server_url})", flush=True)
+    if args.model != "none":
+        threading.Thread(target=start_model, args=(served.state.engine, args.model), daemon=True).start()
     server = uvicorn.Server(uvicorn.Config(served, log_level="info", access_log=True))
     server.run(sockets=[sock])
+
+
+def start_model(engine: Engine, choice: str) -> None:
+    """Serve a model at start (in llama-server's own window), unless one already is."""
+    try:
+        started = engine.ensure_model(None if choice == "auto" else choice)
+    except ApiError as error:
+        print(f"Model not started: {error.message}", flush=True)
+        return
+    except Exception as error:  # noqa: BLE001 - the app keeps running without a model
+        print(f"Model not started: {error}", flush=True)
+        return
+    if started:
+        print(f"Model {started} is being served (llama-server window).", flush=True)
 
 
 if __name__ == "__main__":

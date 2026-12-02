@@ -86,6 +86,28 @@ def model_by_file(file_name: str | None) -> dict[str, Any] | None:
     return next((model for model in MODELS if model["gguf_path"].name == file_name), None)
 
 
+# The model picked last (in the page, or at start), so the next start serves it again.
+LAST_MODEL_FILE = Path(os.environ.get("TALAO_DATA", ROOT / "data")) / "last_model.txt"
+
+
+def last_model_id() -> str:
+    """The model used last, if it is still here; otherwise the first available (V21)."""
+    try:
+        chosen = LAST_MODEL_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        chosen = ""
+    available = [model["id"] for model in MODELS if model_available(model)]
+    return chosen if chosen in available else (available[0] if available else MODELS[0]["id"])
+
+
+def remember_model(model_id: str) -> None:
+    try:
+        LAST_MODEL_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LAST_MODEL_FILE.write_text(model_id, encoding="utf-8")
+    except OSError:
+        pass  # only a convenience
+
+
 class Engine:
     """Holds the processor for the served model and coordinates model switches."""
 
@@ -294,6 +316,15 @@ class Engine:
         self._switch(model_id)
         return self.status()
 
+    def ensure_model(self, model_id: str | None = None) -> str | None:
+        """At start: serve model_id (or the one used last) unless llama-server already
+        serves a model this app knows. Returns the model started, or None."""
+        if llama_server_available(self.server_url) and model_by_file(llama_server_model_file(self.server_url)):
+            return None
+        chosen = model_id or last_model_id()
+        self._switch(chosen)
+        return chosen
+
     def _switch(self, model_id: str) -> None:
         model = next((m for m in MODELS if m["id"] == model_id), None)
         if model is None or not model_available(model):
@@ -307,6 +338,7 @@ class Engine:
             self._runtime_key = self._model = self._processors = None
         try:
             if model_by_file(llama_server_model_file(self.server_url)) is model:
+                remember_model(model["id"])
                 return
             # Close any llama-server (it holds the GPU), then start the chosen one
             # in its own window, as scripts/start_llama_server.ps1 is used by hand.
@@ -330,6 +362,7 @@ class Engine:
             while time.time() < deadline:
                 if (llama_server_available(self.server_url)
                         and llama_server_model_file(self.server_url) == model["gguf_path"].name):
+                    remember_model(model["id"])
                     return
                 time.sleep(1)
             raise ApiError(HTTPStatus.GATEWAY_TIMEOUT, "O servidor do modelo não arrancou; vê a janela do llama-server.")

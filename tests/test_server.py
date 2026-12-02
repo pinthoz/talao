@@ -209,7 +209,10 @@ class ServerTest(unittest.TestCase):
         self.assertIn("multipart/form-data", body)
         self.assertIn("application/json", body)
         self.assertIn("Invoice", spec["components"]["schemas"])
-        self.assertEqual(self.client.get("/docs").status_code, 200)
+        docs = self.client.get("/docs")
+        self.assertEqual(docs.status_code, 200)
+        self.assertIn("talão · API", docs.text)  # the documentation page, not the Swagger UI
+        self.assertIn("swagger", self.client.get("/docs/swagger").text.lower())
 
 
 if __name__ == "__main__":

@@ -89,7 +89,7 @@ The orientation classifier can also be downloaded on its own (Apache-2.0):
 ## Run
 
 ```powershell
-.\scripts\start.ps1                           # http://127.0.0.1:8790
+.\scripts\start.ps1                           # everything: the app (http://127.0.0.1:8790) and the model
 ```
 
 After changing the page, `.\scripts\start.ps1 -Build` builds it again. To
@@ -99,12 +99,13 @@ window, if it is not running) and the page's dev server: http://localhost:5173
 serves the page from the sources and forwards `/api` and `/v1` to the app on port 8790.
 
 To use talão from anywhere, with accounts, deploy `site/` (see `site/README.md`)
-and run `.\scripts	unnel.ps1` here. It serves only the API (`--api-only`, with a
+and run `.\scripts\tunnel.ps1` here. It serves only the API (`--api-only`, with a
 key) through a Cloudflare tunnel, and tells the site where it is.
 
-If no model is being served, choose one in the page's model menu: the app
-starts llama-server in its own window (port 8089; about 10 s). To start it by
-hand: `.\scripts\start_llama_server.ps1` (V21 by default).
+`start.ps1` also starts the model: when none is being served, the one used last
+(V21 the first time) starts in llama-server's own window (port 8089; about 10 s).
+`-Model v23b2` picks another, `-Model none` starts the app only. Switch models
+in the page's model menu; the next start serves the one you picked.
 `.\scripts\start.ps1 -HostName 0.0.0.0` opens the app to a phone on the same
 network; only the computer running it can switch models.
 
@@ -112,7 +113,8 @@ network; only the computer running it can switch models.
 
 Other apps can use the same reading through a versioned HTTP API:
 `POST /v1/extract` with a photo returns the fields, numbers, checks and items as
-JSON. Interactive docs are at `/docs`, and the OpenAPI description at
+JSON. The documentation is at `/docs` (in the app's own design, with a "try it"
+panel; FastAPI's Swagger UI is at `/docs/swagger`), and the OpenAPI description at
 `/v1/openapi.json`. There is a one-file Python client in
 `clients/python/talao_client.py`. [docs/API.md](docs/API.md) covers the request
 formats, the response, error codes, the API key and CORS, with examples in
