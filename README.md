@@ -95,6 +95,7 @@ The orientation classifier can also be downloaded on its own (Apache-2.0):
 After changing the page, `.\scripts\start.ps1 -Build` builds it again. To
 work on it with instant reloads, `.\scripts\dev.ps1` starts the app (in its own
 window, if it is not running) and the page's dev server: http://localhost:5173
+(also on the local network, at http://<this computer's address>:5173, to try it on a phone)
 serves the page from the sources and forwards `/api` and `/v1` to the app on port 8790.
 
 To use talão from anywhere, with accounts, deploy `site/` (see `site/README.md`)

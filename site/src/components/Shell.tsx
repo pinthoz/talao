@@ -9,6 +9,7 @@ import { ServerProvider, useServer } from "../context/Server";
 import { SettingsProvider } from "../context/Settings";
 import { ToastProvider } from "../context/Toasts";
 import { LanguageProvider, useT } from "../lib/i18n";
+import { Footer } from "./Footer";
 import { Header } from "./Header";
 
 function Notices() {
@@ -42,6 +43,7 @@ export function Shell({ account, children }: { account: Account; children: React
               <Header />
               <Notices />
               <Suspense fallback={null}>{children}</Suspense>
+              <Footer />
             </ArchiveProvider>
           </ServerProvider>
         </SettingsProvider>

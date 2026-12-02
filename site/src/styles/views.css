@@ -292,3 +292,61 @@ a.ledger-row:hover { background: var(--paper-deep); }
   .spike { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .spike-slips li { animation: none; } .spike-slip { transition: none; } }
+
+/* ---------- the foot of every page (Footer.tsx) ---------- */
+.site-foot { position: relative; z-index: 3; background: var(--paper); padding: 8px var(--gutter) 30px; }
+.cut-line { /* "cut here", as on a receipt */
+  position: relative; display: flex; align-items: center; gap: 10px; height: 22px;
+  color: var(--muted); font-size: 10px; letter-spacing: .2em; text-transform: uppercase;
+}
+.cut-line::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1.5px dashed var(--line);
+}
+.cut-line .scissors, .cut-line span { position: relative; background: var(--paper); }
+.cut-line .scissors {
+  width: 22px; height: 22px; padding: 2px; margin-left: 28px; transform: rotate(-90deg) scaleX(-1); color: var(--ink-soft);
+  fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
+}
+.cut-line span { padding: 0 8px 0 2px; }
+.foot-row {
+  margin-top: 18px; display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 18px 40px;
+  font-size: 12px; color: var(--muted);
+}
+.foot-mark { font: italic 400 28px/1 var(--serif); color: var(--ink); text-decoration: none; }
+.foot-mark span { color: var(--stamp); }
+.foot-brand p { margin: 6px 0 0; }
+.foot-meta { display: flex; align-items: center; justify-content: flex-end; gap: 12px 28px; padding-top: 4px; }
+.foot-meta p { margin: 0; }
+.foot-meta b { font-weight: 500; color: var(--ink-soft); }
+.foot-author { color: var(--ink); font: italic 400 16px/1 var(--serif); text-decoration: underline 1.5px var(--stamp); text-underline-offset: 3px; }
+.foot-author:hover { color: var(--stamp); }
+.api-slip { /* the API docs: a small orange slip, torn off and a little crooked */
+  position: relative; display: grid; gap: 3px; padding: 9px 16px 10px; margin-bottom: 8px; flex: none;
+  background: var(--stamp); color: var(--stamp-ink); text-decoration: none;
+  box-shadow: var(--shadow); transform: rotate(-3deg); transform-origin: 100% 0;
+  transition: transform .3s cubic-bezier(.2, 1.4, .4, 1);
+}
+.api-slip::after { /* torn bottom edge */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -8.6px; height: 11.2px;
+  background: var(--stamp);
+  -webkit-mask: var(--tear-down) 0 0 / 10px 11.2px repeat-x;
+  mask: var(--tear-down) 0 0 / 10px 11.2px repeat-x;
+}
+.api-slip small { font-size: 9.5px; letter-spacing: .2em; text-transform: uppercase; opacity: .8; }
+.api-slip span { font: italic 400 19px/1 var(--serif); white-space: nowrap; }
+.api-slip i { font-style: normal; display: inline-block; transition: transform .25s; }
+.api-slip:hover { transform: rotate(0deg) translateY(-2px); }
+.api-slip:hover i { transform: translateX(3px); }
+.api-slip:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+@media (max-width: 760px) {
+  .foot-row { grid-template-columns: 1fr; }
+  .foot-meta { flex-direction: column; align-items: flex-start; }
+  .api-slip { transform-origin: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .api-slip, .api-slip i { transition: none; } }
+/* On a short page the foot sits at the bottom of the screen, not halfway up:
+   the page is a column at least as tall as the screen, and the foot takes the
+   room left (#root in web/, the body itself in site/). */
+#root, body:has(> .site-foot) { min-height: 100vh; display: flex; flex-direction: column; }
+#root > *, body:has(> .site-foot) > * { width: 100%; flex-shrink: 0; }
+.site-foot { margin-top: auto; }

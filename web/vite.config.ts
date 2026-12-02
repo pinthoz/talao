@@ -14,6 +14,9 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // Also on the local network (http://<this computer's address>:5173), to try
+    // the page on a phone. Calls still go through this proxy to the app here.
+    host: true,
     proxy: { "/api": toBackend, "/v1": toBackend, "/docs": toBackend },
   },
   build: { outDir: "dist", emptyOutDir: true },

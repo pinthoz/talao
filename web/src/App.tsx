@@ -1,5 +1,6 @@
 // The app's frame: the header on every view, then the view for the URL.
 import { Navigate, Route, Routes } from "react-router-dom";
+import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { ReadPage } from "./components/read/ReadPage";
 import { BatchPage } from "./components/views/BatchPage";
@@ -44,6 +45,7 @@ export function App() {
               <Route path="/definicoes" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            <Footer />
           </ArchiveProvider>
         </ServerProvider>
       </SettingsProvider>
