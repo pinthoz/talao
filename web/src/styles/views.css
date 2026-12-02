@@ -33,15 +33,51 @@
 }
 .views a:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
 @media (max-width: 900px) {
-  .bar-tools { margin-top: 0; }
-  .tool { padding-top: 12px; padding-bottom: 9px; transform: rotate(var(--tilt, 0deg)); }
-  .views {
-    order: 3; width: calc(100% + 2 * var(--gutter)); margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter) 16px;
-    gap: 8px; overflow-x: auto; scrollbar-width: none;
+  /* on a phone: the name and a menu button; the views and the tools drop down
+     from the top as a slip of paper, printed out of the bar */
+  .bar { flex-wrap: nowrap; align-items: center; }
+  .menu-toggle { display: inline-flex; margin-left: auto; padding: 13px 12px 11px; --tilt: 1.5deg; }
+  .bar-menu {
+    display: none; position: absolute; left: 12px; right: 12px; top: calc(100% - 4px); z-index: 30;
+    padding: 10px 20px 26px; background: var(--slip); box-shadow: var(--shadow), 0 24px 40px -20px rgba(0, 0, 0, .45);
   }
-  .views a { padding: 12px 11px 9px; font-size: 17px; transform: rotate(var(--tilt, 0deg)); }
+  .bar-menu::after { /* torn bottom edge */
+    content: ""; position: absolute; left: 0; right: 0; bottom: -11px; height: 14px; background: var(--slip);
+    -webkit-mask: var(--tear-down) 0 0 / 12px 14px repeat-x; mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+  }
+  .bar.menu-open .bar-menu { display: block; animation: menu-print .45s steps(14, end) both; }
+  @keyframes menu-print { from { clip-path: inset(0 -40px 100% -40px); } to { clip-path: inset(0 -40px -40px -40px); } }
+  .bar-menu .views { display: grid; gap: 0; margin: 0; padding: 0; width: auto; order: 0; overflow: visible; }
+  .bar-menu .views a {
+    display: flex; align-items: baseline; gap: 14px; padding: 12px 2px 11px; background: none; box-shadow: none;
+    transform: none; font-size: 28px; color: var(--ink-soft); border-bottom: 1px dashed var(--line);
+  }
+  .bar-menu .views a::after { content: none; }
+  .bar-menu .views a.active { background: none; color: var(--stamp); }
+  .bar-menu .views a.active::after { content: none; }
+  .view-n { display: inline; font: 500 11px/1 var(--mono); letter-spacing: .08em; color: var(--muted); font-style: normal; }
+  .bar-menu .views a.active .view-n { color: var(--stamp); }
+  .bar-menu .bar-tools { flex-wrap: wrap; gap: 8px; margin: 18px 0 0; align-self: auto; }
+  .bar-menu .tool { padding: 9px 12px; transform: none; box-shadow: none; background: var(--paper); border: 1px solid var(--line); }
+  .bar-menu .tool::after { content: none; }
+  .bar-menu .sound > span { display: inline; }
+  .bar-menu .menu { left: 0; right: auto; }
 }
-@media (prefers-reduced-motion: reduce) { .views a { transition: none; } }
+@media (min-width: 901px) {
+  .bar-menu { display: contents; } /* the views and the tools sit in the bar itself */
+  .menu-toggle, .view-n { display: none; }
+}
+/* the menu button: three lines that cross into an x */
+.burger { position: relative; display: block; width: 20px; height: 14px; }
+.burger i { position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; background: currentColor; transition: transform .25s, opacity .2s, top .25s; }
+.burger i:nth-child(1) { top: 0; }
+.burger i:nth-child(2) { top: 6px; }
+.burger i:nth-child(3) { top: 12px; }
+.bar.menu-open .burger i:nth-child(1) { top: 6px; transform: rotate(45deg); }
+.bar.menu-open .burger i:nth-child(2) { opacity: 0; }
+.bar.menu-open .burger i:nth-child(3) { top: 6px; transform: rotate(-45deg); }
+.menu-toggle[aria-expanded="true"] { color: var(--stamp); }
+@media (prefers-reduced-motion: reduce) { .views a, .burger i { transition: none; } .bar.menu-open .bar-menu { animation: none; } }
 
 /* ---------- a page (anything that is not the reading desk) ---------- */
 .page { padding: 12px var(--gutter) 80px; max-width: 1180px; margin: 0 auto; position: relative; z-index: 1; }

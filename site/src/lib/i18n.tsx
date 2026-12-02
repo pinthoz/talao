@@ -15,7 +15,7 @@ let current: Lang = "pt";
 const EN: Record<string, string> = {
   // header and views
   "ler": "read", "histórico": "history", "despesas": "spending", "lote": "batch", "definições": "settings",
-  "talão, início": "talão, home", "Vistas": "Views", "Língua": "Language",
+  "talão, início": "talão, home", "Vistas": "Views", "Língua": "Language", "Abrir o menu": "Open the menu", "Fechar o menu": "Close the menu",
   "Desligar o som da impressora": "Turn the printer sound off", "Ligar o som da impressora": "Turn the printer sound on",
   "som": "sound", "artigos": "items", "sair": "sign out",
   "Ler também os artigos e dar-lhes uma categoria (+5–10 s)": "Also read the items and give each a category (+5–10 s)",

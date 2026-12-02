@@ -1,0 +1,11 @@
+{
+  "name": "talao",
+  "private": true,
+  "description": "Shortcuts from the repository root: the page lives in web/, the site in site/.",
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "site:dev": "npm --prefix site run dev",
+    "site:build": "npm --prefix site run build"
+  }
+}

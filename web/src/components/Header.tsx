@@ -1,4 +1,5 @@
 import { Link, NavLink } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
 import { useSettings } from "../context/Settings";
 import { LangSwitch, useT } from "../lib/i18n";
 import { SoundIcon } from "./icons";
@@ -15,16 +16,38 @@ const VIEWS = [
 export function Header() {
   const { items, setItems, sound, toggleSound } = useSettings();
   const t = useT();
+  // On a phone the views and the tools are in a menu: open with the button,
+  // closed by picking a view, a tap outside or Escape.
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("click", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("click", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
   return (
-    <header className="bar">
+    <header className={`bar${open ? " menu-open" : ""}`}>
       <Link className="mark" to="/" aria-label={t("talão, início")}>
         <img className="mark-logo" src="/logo.png" alt="" width={40} height={40} />
         <span className="mark-word">talão<span className="mark-dot">.</span></span>
       </Link>
-      <nav className="views" aria-label={t("Vistas")}>
-        {VIEWS.map((view) => (
+      <button ref={button} className="menu-toggle tool" type="button" aria-expanded={open} aria-controls="bar-menu"
+        aria-label={open ? t("Fechar o menu") : t("Abrir o menu")} onClick={() => setOpen((on) => !on)}>
+        <span className="burger" aria-hidden="true"><i /><i /><i /></span>
+      </button>
+      <div className="bar-menu" id="bar-menu" ref={menu}>
+      <nav className="views" aria-label={t("Vistas")}
+        onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setOpen(false); }}>
+        {VIEWS.map((view, index) => (
           <NavLink key={view.to} to={view.to} end={view.end} className={({ isActive }) => (isActive ? "active" : undefined)}>
-            {t(view.label)}
+            <span className="view-n" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{t(view.label)}
           </NavLink>
         ))}
       </nav>
@@ -40,6 +63,7 @@ export function Header() {
         </label>
         <LangSwitch />
         <ModelMenu />
+      </div>
       </div>
     </header>
   );
