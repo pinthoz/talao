@@ -108,7 +108,9 @@ const EN: Record<string, string> = {
   "todas as categorias": "all categories", "de": "from", "a": "to", "Ordenar": "Sort", "limpar filtros": "clear filters",
   "exportar csv": "export csv", "csv com artigos": "csv with items", "Nada encontrado com estes filtros.": "Nothing found with these filters.",
   "Ainda não há faturas no histórico.": "No invoices in the history yet.", "Lê a primeira →": "Read the first one →",
-  "sem data": "no date", "corrigida à mão": "corrected by hand", "mostrar mais ({n})": "show more ({n})", "NIF {nif}": "Tax ID {nif}",
+  "sem data": "no date", "as últimas faturas, no espeto": "the latest invoices, on the spike",
+  "a última, no espeto": "the latest, on the spike", "as últimas {n}, no espeto": "the latest {n}, on the spike",
+  "o espeto está vazio": "the spike is empty", "corrigida à mão": "corrected by hand", "mostrar mais ({n})": "show more ({n})", "NIF {nif}": "Tax ID {nif}",
   // one reading
   "← voltar ao histórico": "← back to the history", "a abrir…": "opening…", "lida a {day}": "read on {day}",
   "Sem foto guardada.": "No photo kept.", "As faturas lidas antes do histórico guardavam só os dados.": "Invoices read before the history kept only the data.",

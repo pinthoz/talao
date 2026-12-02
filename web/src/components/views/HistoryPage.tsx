@@ -9,6 +9,7 @@ import { dayLabel, euro } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { HistoryFilters, ReadingsPage } from "../../lib/types";
 import { CATEGORIES, CategoryIcon } from "../icons";
+import { Spike } from "./Spike";
 import { usePageState } from "./usePageState";
 
 const SORTS: { value: string; label: string }[] = [
@@ -63,7 +64,8 @@ export function HistoryPage() {
   }, [filters, limit, version]);
 
   return (
-    <main className="page">
+    <main className="page with-spike">
+      <div className="history-main">
       <header className="page-head">
         <h1>{t("Histórico")}</h1>
         <p className="page-sub">
@@ -122,6 +124,8 @@ export function HistoryPage() {
       {page && page.readings.length < page.total && (
         <button type="button" className="more" onClick={() => setLimit((l) => l + PAGE)}>{t("mostrar mais ({n})", { n: page.total - page.readings.length })}</button>
       )}
+      </div>
+      <Spike />
     </main>
   );
 }

@@ -195,3 +195,100 @@ a.ledger-row:hover { background: var(--paper-deep); }
   border: 1.5px solid var(--stamp); background: var(--slip); font-size: 13px; line-height: 1.6;
 }
 .app-down b { color: var(--stamp); font-weight: 500; }
+
+/* ---------- the history's receipt spike (Spike.tsx) ---------- */
+/* the list in the middle as on the other pages, the spike in the middle of the space to its right */
+.page.with-spike {
+  max-width: none; display: grid; align-items: start; column-gap: 40px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1100px) minmax(250px, 1fr);
+}
+.history-main { grid-column: 2; min-width: 0; }
+.spike { /* held in the middle of the screen below the page title (Spike.tsx measures both) */
+  grid-column: 3; position: sticky; justify-self: center; width: 230px;
+  top: max(16px, calc(var(--from, 110px) + (100vh - var(--from, 110px) - var(--spike-h, 480px)) / 2));
+}
+.spike-stand { /* the slips come in at the spike's tip, never over the page above */
+  --gap: 21px; --base: 30px;
+  position: relative; height: 440px; clip-path: inset(0 -60px -60px -60px);
+}
+.spike-rod { /* the metal spike, pointed at the top */
+  position: absolute; left: calc(50% - 2px); top: 14px; bottom: 22px; width: 4px; border-radius: 2px;
+  background: linear-gradient(to right, #6e695f, #ece8df 38%, #a39e93 62%, #4f4b44);
+}
+.spike-rod::before {
+  content: ""; position: absolute; left: 0; right: 0; top: -14px; height: 15px;
+  background: linear-gradient(to right, #6e695f, #ece8df 38%, #a39e93 62%, #4f4b44);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.spike-rod.front { /* in front of the top slip, down to its hole */
+  z-index: 15; pointer-events: none;
+  bottom: calc(var(--base) + var(--top, 0) * var(--gap) + 104px * .48);
+  filter: drop-shadow(1px 1px 1px rgba(0, 0, 0, .25));
+}
+.spike-base { /* a heavy round foot, with a rim catching the light */
+  position: absolute; left: calc(50% - 70px); bottom: 0; width: 140px; height: 30px; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 28%, #625e55, #2e2c27 58%, #191815);
+  box-shadow: 0 12px 20px -8px rgba(0, 0, 0, .6), inset 0 2px 1px rgba(255, 255, 255, .16), inset 0 -3px 4px rgba(0, 0, 0, .5);
+}
+.spike-base::before { /* where the spike meets the foot */
+  content: ""; position: absolute; left: calc(50% - 10px); top: 5px; width: 20px; height: 8px; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 35%, #a29d92, #3a3732);
+}
+.spike-base::after { /* the pile's shadow on the foot */
+  content: ""; position: absolute; left: 22%; right: 22%; top: -4px; height: 10px; border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(0, 0, 0, .35), transparent 70%);
+}
+.spike-slips { list-style: none; margin: 0; padding: 0; }
+.spike-slips li { /* stacked up the spike, the newest on top */
+  position: absolute; left: calc(50% - var(--w, 150px) / 2); bottom: calc(var(--base) + var(--i) * var(--gap)); width: var(--w, 150px);
+  animation: spike-drop .75s cubic-bezier(.45, .05, .55, .95) var(--delay, 0s) backwards;
+}
+.spike-slips li:hover, .spike-slips li:focus-within { z-index: 20; }
+.spike-slip {
+  position: relative; display: grid; gap: 2px; padding: 10px 12px 12px; min-height: var(--h, 104px);
+  background: var(--slip); color: var(--ink); text-decoration: none; box-shadow: var(--shadow);
+  transform: rotate(var(--r, 0deg)); transform-origin: 50% 52%;
+  transition: transform .3s cubic-bezier(.2, 1.4, .4, 1);
+}
+.spike-slip::after { /* torn bottom edge */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -8.6px; height: 11.2px;
+  background: var(--slip);
+  -webkit-mask: var(--tear-down) 0 0 / 10px 11.2px repeat-x;
+  mask: var(--tear-down) 0 0 / 10px 11.2px repeat-x;
+}
+.spike-slip b { font: italic 400 16px/1.1 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 2px; }
+.spike-slip small { font-size: 10px; color: var(--muted); letter-spacing: .04em; }
+.spike-hole { /* where the spike went through: a hole, and the paper pushed down around it */
+  position: absolute; left: calc(50% - 4px); top: calc(52% - 4px); width: 8px; height: 8px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, #2b2924 0 2.5px, #6e695f 3.2px, transparent 4px);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.spike-total {
+  margin-top: auto; padding-top: 22px; display: flex; justify-content: space-between; gap: 8px;
+  font-size: 11px; color: var(--ink-soft);
+}
+.spike-total span:last-child { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+/* the older ones: just paper edges with faint print, until one is hovered */
+.spike-slips li.under .spike-slip {
+  background:
+    repeating-linear-gradient(to bottom, transparent 0 11px, color-mix(in srgb, var(--line) 55%, transparent) 11px 12px) 12px 14px / calc(100% - 40px) calc(100% - 30px) no-repeat,
+    var(--slip);
+}
+.spike-slips li.under .spike-slip > * { opacity: 0; transition: opacity .2s; }
+.spike-slips li.under:hover .spike-slip, .spike-slips li.under:focus-within .spike-slip { background: var(--slip); }
+.spike-slips li:hover .spike-slip > *, .spike-slips li:focus-within .spike-slip > * { opacity: 1; }
+.spike-slip:hover, .spike-slip:focus-visible { transform: rotate(0deg) translateY(-6px) scale(1.06); outline: none; }
+.spike-slip:focus-visible { box-shadow: var(--shadow), 0 0 0 2px var(--stamp); }
+.spike-caption { margin: 16px 0 0; text-align: center; font: italic 400 16px/1.2 var(--serif); color: var(--ink-soft); }
+@keyframes spike-drop { /* down the spike, a little bounce on the pile */
+  0% { transform: translateY(calc(-440px + var(--i) * var(--gap))); opacity: 0; }
+  12% { opacity: 1; }
+  72% { transform: translateY(5px); }
+  86% { transform: translateY(-3px); }
+  100% { transform: translateY(0); }
+}
+@media (max-width: 1100px) {
+  .page.with-spike { display: block; max-width: 1180px; }
+  .spike { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .spike-slips li { animation: none; } .spike-slip { transition: none; } }
