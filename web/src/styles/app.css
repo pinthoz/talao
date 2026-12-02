@@ -639,6 +639,55 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 .statement:hover i { transform: translateX(4px); }
 .statement:focus-visible { outline: 2px solid var(--stamp); outline-offset: 3px; }
 
+/* ---------- the end of the empty page: the end of a receipt ---------- */
+.receipt-end { position: relative; z-index: 3; background: var(--paper); display: grid; justify-items: center; padding: 30px var(--gutter) 96px; }
+.receipt {
+  position: relative; width: min(360px, 100%); padding: 30px 28px 26px; background: var(--slip); box-shadow: var(--shadow);
+  font-size: 12.5px; color: var(--ink-soft); transform: rotate(.6deg);
+}
+.receipt::before { /* torn top edge: this is where the receipt above ended */
+  content: ""; position: absolute; left: 0; right: 0; top: -11px; height: 14px;
+  background: var(--slip);
+  -webkit-mask: var(--tear-up) 0 0 / 12px 14px repeat-x;
+  mask: var(--tear-up) 0 0 / 12px 14px repeat-x;
+}
+.receipt::after { /* torn bottom edge */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -11px; height: 14px;
+  background: var(--slip);
+  -webkit-mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+  mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+}
+/* it prints itself the first time it is seen: hidden, then uncovered line by line */
+.receipt.waiting { clip-path: inset(-20px -40px 100% -40px); }
+.receipt.printing { animation: receipt-print 2.2s steps(44, end) backwards; }
+@keyframes receipt-print { from { clip-path: inset(-20px -40px 100% -40px); } to { clip-path: inset(-20px -40px -40px -40px); } }
+.receipt-mark { margin: 0; text-align: center; font: italic 400 38px/1 var(--serif); color: var(--ink); }
+.receipt-mark span { color: var(--stamp); }
+.receipt-meta { margin: 6px 0 0; text-align: center; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.receipt-perf { border: 0; border-top: 1.5px dashed var(--line); margin: 18px -28px 14px; }
+.receipt .label { margin: 0 0 8px; }
+.receipt-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.receipt-lines li { display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: 0 8px; }
+.receipt-lines i { border-bottom: 1.5px dotted var(--line); transform: translateY(-4px); min-width: 12px; }
+.receipt-lines b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+.receipt kbd {
+  font: 500 11px/1 var(--mono); color: var(--ink); padding: 3px 6px 2px; border: 1.5px solid var(--line);
+  border-bottom-width: 3px; border-radius: 4px; background: var(--paper);
+}
+.receipt-thanks { display: grid; justify-items: center; gap: 8px; margin: 6px 0 18px; }
+.receipt-thanks p { margin: 0; font: italic 400 18px/1 var(--serif); color: var(--ink-soft); }
+.receipt-stamp {
+  padding: 7px 14px 6px; border: 2px solid var(--stamp); color: var(--stamp);
+  font: 500 13px/1 var(--mono); letter-spacing: .3em; text-transform: uppercase; transform: rotate(-9deg); opacity: .92;
+}
+.receipt.printing .receipt-stamp { animation: stamp .32s cubic-bezier(.2, 1.6, .4, 1) 2.4s both; }
+.receipt.waiting .receipt-stamp { opacity: 0; }
+.barcode { display: flex; justify-content: center; align-items: stretch; height: 46px; }
+.barcode i { width: calc(var(--bar) * 2); background: var(--ink); }
+.barcode i.space { background: transparent; }
+.barcode-digits { margin: 6px 0 0; text-align: center; font-size: 11px; letter-spacing: .32em; color: var(--ink-soft); }
+@media (prefers-reduced-motion: reduce) { .receipt.waiting { clip-path: none; } .receipt.waiting .receipt-stamp { opacity: .92; } }
+
 /* ---------- archive ---------- */
 .archive { padding: 0 var(--gutter) 64px; }
 .archive header { display: flex; align-items: baseline; justify-content: space-between; border-top: 1.5px solid var(--ink); padding-top: 14px; }

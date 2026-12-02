@@ -17,6 +17,7 @@ import { useDebouncedEdit } from "./useDebouncedEdit";
 import { CameraIcon } from "../icons";
 import { Archive } from "./Archive";
 import { HowItWorks } from "./HowItWorks";
+import { ReceiptEnd } from "./ReceiptEnd";
 import { DropZone } from "./DropZone";
 import { PaperTable } from "./PaperTable";
 import { Photo } from "./Photo";
@@ -203,7 +204,7 @@ export function ReadPage() {
         </aside>
       </main>
       {/* Before the first reading: how it goes; after one: the latest readings. */}
-      {state === "empty" ? <HowItWorks />
+      {state === "empty" ? <><HowItWorks /><ReceiptEnd /></>
         : <Archive onOpen={(entry) => navigate(`/historico/${encodeURIComponent(entry.id)}`)} disabled={state === "reading"} />}
     </>
   );

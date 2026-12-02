@@ -94,6 +94,10 @@ const EN: Record<string, string> = {
     "Fix anything right on the slip. It is kept in the history and counted in your spending.",
   "ver despesas": "see spending", "extrato": "statement",
   "Ainda sem faturas este mês.": "No invoices this month yet.",
+  // the end of the empty page, as the end of a receipt
+  "gasto registado": "spending recorded", "desde": "since", "atalhos": "shortcuts", "colar uma foto": "paste a photo",
+  "pegar na lupa": "pick up the loupe", "largar a lupa": "put the loupe down", "obrigado": "thank you",
+  "volte sempre": "come back soon", "talão simplificado": "simplified slip", "nº": "no.",
   // the archive under the reading page
   "sem emitente": "no seller", "ver as {n} faturas →": "see all {n} invoices →",
   // history
