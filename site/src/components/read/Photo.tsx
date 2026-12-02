@@ -6,6 +6,7 @@
 // size in a viewer that scrolls.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../../lib/i18n";
 import type { ReadState } from "../../lib/types";
 import { LoupeIcon } from "../icons";
 import { Scanner } from "./Scanner";
@@ -14,9 +15,15 @@ const LENS_SIZE = 210;
 const LENS_BORDER = 5;
 const TOUCH_LIFT = 130; // px above the finger
 
-interface PhotoProps { src: string; caption: ReactNode; state: ReadState }
+interface PhotoProps {
+  src: string;
+  caption: ReactNode;
+  state: ReadState;
+  /** Shown over the photo's top-left corner (the next invoice's button). */
+  action?: ReactNode;
+}
 
-export function Photo({ src, caption, state }: PhotoProps) {
+export function Photo({ src, caption, state, action }: PhotoProps) {
   const figure = useRef<HTMLElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const scanner = useRef<HTMLDivElement>(null);
@@ -24,6 +31,7 @@ export function Photo({ src, caption, state }: PhotoProps) {
   const zoom = useRef(3);
   const lastEvent = useRef<{ clientX: number; clientY: number; pointerType: string } | null>(null);
   const [magnifying, setMagnifying] = useState(false);
+  const t = useT();
   const [viewer, setViewer] = useState<"off" | "real" | "fit">("off");
   const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
 
@@ -129,38 +137,39 @@ export function Photo({ src, caption, state }: PhotoProps) {
   };
 
   const hint = magnifying
-    ? (touch ? "arrasta o dedo na foto · toca na lupa para a largar" : "roda para mais ou menos zoom · Esc ou L para largar a lupa")
-    : (touch ? "toca na lupa para ampliar · toca na foto para a ver em grande"
-             : "clica na lupa (ou L) para ampliar · clica na foto para a ver em grande");
+    ? (touch ? t("arrasta o dedo na foto · toca na lupa para a largar") : t("roda para mais ou menos zoom · Esc ou L para largar a lupa"))
+    : (touch ? t("toca na lupa para ampliar · toca na foto para a ver em grande")
+             : t("clica na lupa (ou L) para ampliar · clica na foto para a ver em grande"));
 
   return (
     <figure className="photo" ref={figure}>
       <div className="photo-frame">
-        <img ref={image} src={src} alt="Fatura enviada" onLoad={placeScanner}
+        <img ref={image} src={src} alt={t("Fatura enviada")} onLoad={placeScanner}
           onPointerDown={onPointerDown}
           onPointerMove={(event) => { if (event.pointerType !== "touch" || event.buttons) placeLens(event); }}
           onPointerLeave={(event) => { if (event.pointerType !== "touch" && lens.current) lens.current.hidden = true; }}
           onPointerUp={(event) => { if (event.pointerType === "touch" && lens.current) lens.current.hidden = true; }}
           onClick={() => { if (!magnifying) setViewer("real"); }} />
         <button className="loupe-button" type="button" aria-pressed={magnifying}
-          title={magnifying ? "Largar a lupa (L)" : "Pegar na lupa (L)"}
+          title={magnifying ? t("Largar a lupa (L)") : t("Pegar na lupa (L)")}
           onClick={(event) => { event.stopPropagation(); setMagnifying((on) => !on); }}>
           <LoupeIcon />
         </button>
+        {action}
       </div>
       <Scanner ref={scanner} />
       <figcaption>{caption}</figcaption>
       <p className="photo-hint">{hint}</p>
       {createPortal(<div className="lens" ref={lens} hidden style={{ ["--lens" as string]: `${LENS_SIZE}px` }} />, document.body)}
       {viewer !== "off" && createPortal(
-        <div className={`viewer${viewer === "fit" ? " fit" : ""}`} role="dialog" aria-modal="true" aria-label="Foto da fatura em tamanho grande">
+        <div className={`viewer${viewer === "fit" ? " fit" : ""}`} role="dialog" aria-modal="true" aria-label={t("Foto da fatura em tamanho grande")}>
           <div className="viewer-bar">
             <button type="button" onClick={() => setViewer(viewer === "fit" ? "real" : "fit")}>
-              {viewer === "fit" ? "tamanho real" : "ajustar ao ecrã"}
+              {viewer === "fit" ? t("tamanho real") : t("ajustar ao ecrã")}
             </button>
-            <button type="button" autoFocus onClick={() => setViewer("off")}>fechar ✕</button>
+            <button type="button" autoFocus onClick={() => setViewer("off")}>{t("fechar ✕")}</button>
           </div>
-          <img src={src} alt="Fatura em tamanho grande" onClick={() => setViewer("off")} />
+          <img src={src} alt={t("Fatura em tamanho grande")} onClick={() => setViewer("off")} />
         </div>,
         document.body,
       )}

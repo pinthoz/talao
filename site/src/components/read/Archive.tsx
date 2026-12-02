@@ -2,17 +2,19 @@
 import { Link } from "@/lib/router";
 import { useArchive } from "../../context/Archive";
 import { dayLabel } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import type { Reading } from "../../lib/types";
 import { CategoryIcon } from "../icons";
 
 export function ReadingCard({ entry, onOpen, disabled }: { entry: Reading; onOpen: (r: Reading) => void; disabled?: boolean }) {
+  const t = useT();
   return (
     <button type="button" title={entry.name} disabled={disabled} onClick={() => onOpen(entry)}>
       <img src={entry.thumb || undefined} alt="" />
       {entry.receipt_category && (
-        <span className="a-cat" title={entry.receipt_category}><CategoryIcon name={entry.receipt_category} /></span>
+        <span className="a-cat" title={t(entry.receipt_category)}><CategoryIcon name={entry.receipt_category} /></span>
       )}
-      <span className="a-company">{entry.fields.company || "sem emitente"}</span>
+      <span className="a-company">{entry.fields.company || t("sem emitente")}</span>
       <span className="a-meta"><span>{entry.fields.date ? dayLabel(entry.fields.date) : "—"}</span><b>{entry.fields.total || "—"} €</b></span>
     </button>
   );
@@ -20,12 +22,13 @@ export function ReadingCard({ entry, onOpen, disabled }: { entry: Reading; onOpe
 
 export function Archive({ onOpen, disabled }: { onOpen: (reading: Reading) => void; disabled: boolean }) {
   const { recent, total } = useArchive();
+  const t = useT();
   if (!recent.length) return null;
   return (
     <section className="archive">
       <header>
-        <h2>histórico</h2>
-        <Link to="/historico">ver as {total} faturas →</Link>
+        <h2>{t("histórico")}</h2>
+        <Link to="/historico">{t("ver as {n} faturas →", { n: total })}</Link>
       </header>
       <ol>
         {recent.map((entry) => (

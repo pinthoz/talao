@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import * as api from "../lib/api";
 import { ARCHIVE_KEY, load, remove } from "../lib/storage";
 import type { Reading } from "../lib/types";
+import { t } from "../lib/i18n";
 import { useToast } from "./Toasts";
 
 const RECENT = 12;
@@ -51,8 +52,8 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
           try { await api.saveReading(entry); moved += 1; } catch { /* keep going */ }
         }
         if (moved === old.length) remove(ARCHIVE_KEY);
-        if (moved) toast(moved === 1 ? "1 fatura do arquivo antigo passou para o histórico"
-          : `${moved} faturas do arquivo antigo passaram para o histórico`);
+        if (moved) toast(moved === 1 ? t("1 fatura do arquivo antigo passou para o histórico")
+          : t("{n} faturas do arquivo antigo passaram para o histórico", { n: moved }));
       }
       await reload();
     })();
@@ -69,7 +70,7 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
       await changed();
       return saved;
     } catch (error) {
-      toast(error instanceof Error ? `Não guardei no histórico: ${error.message}` : "Não guardei no histórico.");
+      toast(error instanceof Error ? t("Não guardei no histórico: {error}", { error: error.message }) : t("Não guardei no histórico."));
       return null;
     }
   }, [changed, toast]);
@@ -80,7 +81,7 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
       await changed();
       return true;
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Não consegui apagar.");
+      toast(error instanceof Error ? error.message : t("Não consegui apagar."));
       return false;
     }
   }, [changed, toast]);

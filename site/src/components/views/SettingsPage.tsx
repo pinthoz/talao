@@ -7,6 +7,7 @@ import { useSettings } from "../../context/Settings";
 import { useToast } from "../../context/Toasts";
 import * as api from "../../lib/api";
 import { authClient } from "../../lib/auth-client";
+import { useT } from "../../lib/i18n";
 import type { Storage } from "../../lib/types";
 import { usePageState } from "./usePageState";
 
@@ -16,6 +17,7 @@ const size = (bytes: number) =>
 export function SettingsPage() {
   usePageState();
   const toast = useToast();
+  const t = useT();
   const account = useAccount();
   const { items, setItems, sound, toggleSound } = useSettings();
   const { status, served } = useServer();
@@ -24,58 +26,58 @@ export function SettingsPage() {
 
   useEffect(() => { api.getStorage().then(setStorage).catch(() => setStorage(null)); }, [version]);
 
-  const computer = !status ? "…" : status.reachable === false ? "desligado"
-    : status.server_running ? `ligado, a servir ${served?.name ?? status.served ?? "um modelo"}` : "ligado, mas sem modelo a correr";
+  const computer = !status ? "…" : status.reachable === false ? t("desligado")
+    : status.server_running ? t("ligado, a servir {name}", { name: served?.name ?? status.served ?? t("um modelo") }) : t("ligado, mas sem modelo a correr");
 
   return (
     <main className="page settings">
-      <header className="page-head"><h1>Definições</h1></header>
+      <header className="page-head"><h1>{t("Definições")}</h1></header>
 
       <section className="panel">
-        <h2>leitura</h2>
+        <h2>{t("leitura")}</h2>
         <label className="setting">
           <input type="checkbox" checked={items} onChange={(event) => setItems(event.target.checked)} />
-          <span><b>ler os artigos</b><small>as linhas compradas, com categoria; mais 5 a 10 s por fatura</small></span>
+          <span><b>{t("ler os artigos")}</b><small>{t("as linhas compradas, com categoria; mais 5 a 10 s por fatura")}</small></span>
         </label>
         <label className="setting">
           <input type="checkbox" checked={sound} onChange={toggleSound} />
-          <span><b>som da impressora</b><small>impressão, rasgão, carimbo e o bip do leitor</small></span>
+          <span><b>{t("som da impressora")}</b><small>{t("impressão, rasgão, carimbo e o bip do leitor")}</small></span>
         </label>
       </section>
 
       <section className="panel">
-        <h2>computador do modelo</h2>
+        <h2>{t("computador do modelo")}</h2>
         <p>{computer}</p>
         <p className="muted small">
-          As faturas são lidas no computador que corre a talão, através de um túnel seguro. Para o ligar,
-          corre lá <code>.\scripts\tunnel.ps1</code>. O modelo escolhe-se na app local desse computador (porta 8790).
+          {t("As faturas são lidas no computador que corre a talão, através de um túnel seguro. Para o ligar, corre lá")}{" "}
+          <code>.\scripts\tunnel.ps1</code>{t(". O modelo escolhe-se na app local desse computador (porta 8790).")}
         </p>
       </section>
 
       <section className="panel">
-        <h2>os teus dados</h2>
-        <p>{storage ? <>{storage.readings} {storage.readings === 1 ? "fatura guardada" : "faturas guardadas"} · {size(storage.bytes)}</> : "…"}</p>
-        <p className="muted small">Ficam na tua conta; mais ninguém os vê. As fotos guardadas são a versão endireitada, com cerca de 1600 px.</p>
+        <h2>{t("os teus dados")}</h2>
+        <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {size(storage.bytes)}</> : "…"}</p>
+        <p className="muted small">{t("Ficam na tua conta; mais ninguém os vê. As fotos guardadas são a versão endireitada, com cerca de 1600 px.")}</p>
         <div className="page-tools">
-          <a className="link-button" href={api.exportUrl("json")}>exportar tudo (json)</a>
-          <a className="link-button" href={api.exportUrl("csv")}>faturas (csv)</a>
-          <a className="link-button" href={api.exportUrl("items")}>artigos (csv)</a>
+          <a className="link-button" href={api.exportUrl("json")}>{t("exportar tudo (json)")}</a>
+          <a className="link-button" href={api.exportUrl("csv")}>{t("faturas (csv)")}</a>
+          <a className="link-button" href={api.exportUrl("items")}>{t("artigos (csv)")}</a>
           <button type="button" className="link-button danger" disabled={!storage?.readings} onClick={async () => {
-            if (!storage || !window.confirm(`Apagar as ${storage.readings} faturas do histórico, com as fotos? Não dá para desfazer.`)) return;
+            if (!storage || !window.confirm(t("Apagar as {n} faturas do histórico, com as fotos? Não dá para desfazer.", { n: storage.readings }))) return;
             await clear();
-            toast("Histórico apagado");
-          }}>apagar o histórico</button>
+            toast(t("Histórico apagado"));
+          }}>{t("apagar o histórico")}</button>
         </div>
       </section>
 
       <section className="panel">
-        <h2>conta</h2>
+        <h2>{t("conta")}</h2>
         <p>{account ? <>{account.name && <>{account.name} · </>}{account.email}</> : "…"}</p>
         <div className="page-tools">
           <button type="button" className="link-button" onClick={async () => {
             await authClient.signOut();
             window.location.assign("/entrar");
-          }}>sair</button>
+          }}>{t("sair")}</button>
         </div>
       </section>
     </main>

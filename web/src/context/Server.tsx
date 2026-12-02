@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import type { ModelInfo, ServerStatus } from "../lib/types";
+import { t } from "../lib/i18n";
 import { useToast } from "./Toasts";
 
 interface ServerValue {
@@ -49,13 +50,13 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     const model = status.models.find((m) => m.id === id);
     if (!model) return;
     setStatus({ ...status, switching: model.name });
-    toast(`a carregar ${model.name}… pode levar um minuto`);
+    toast(t("a carregar {name}… pode levar um minuto", { name: model.name }));
     try {
       const next = await api.switchModel(id);
       setStatus({ ...next, can_switch: status.can_switch });
-      toast(`${model.name} pronto`);
+      toast(t("{name} pronto", { name: model.name }));
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Não consegui trocar de modelo.");
+      toast(error instanceof Error ? error.message : t("Não consegui trocar de modelo."));
     }
     await refresh();
   }, [status, refresh, toast]);

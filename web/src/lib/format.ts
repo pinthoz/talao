@@ -1,3 +1,4 @@
+import { lang, locale } from "./i18n";
 import type { FieldKey } from "./types";
 
 export const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -8,7 +9,10 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
   nif_buyer: "nif cliente", address: "morada", total: "total", iva_amount: "iva",
 };
 
-export const seconds = (value: number) => `${Number(value).toFixed(1).replace(".", ",")} s`;
+export const seconds = (value: number) => {
+  const text = Number(value).toFixed(1);
+  return `${lang() === "pt" ? text.replace(".", ",") : text} s`;
+};
 
 /** rotation_ccw as the reader sees it: counter-clockwise ↺, clockwise ↻. */
 export const turnLabel = (ccw: number) =>
@@ -37,7 +41,7 @@ export function dayLabel(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "");
   if (!match) return value || "—";
   return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-    .toLocaleDateString("pt-PT", { day: "numeric", month: "short", year: "numeric" });
+    .toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 }
 
 /** "2026-11" -> "nov 2026" */
@@ -46,8 +50,8 @@ export function monthLabel(value: string, short = false): string {
   if (!year || !month) return value;
   const date = new Date(year, month - 1, 1);
   return short
-    ? date.toLocaleDateString("pt-PT", { month: "short" }).replace(".", "")
-    : date.toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
+    ? date.toLocaleDateString(locale(), { month: "short" }).replace(".", "")
+    : date.toLocaleDateString(locale(), { month: "long", year: "numeric" });
 }
 
 /** YYYY-MM-DD for a local date. */

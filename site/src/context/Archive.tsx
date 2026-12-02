@@ -5,6 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import type { Reading } from "../lib/types";
+import { t } from "../lib/i18n";
 import { useToast } from "./Toasts";
 
 const RECENT = 12;
@@ -50,7 +51,7 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
       await changed();
       return saved;
     } catch (error) {
-      toast(error instanceof Error ? `Não guardei no histórico: ${error.message}` : "Não guardei no histórico.");
+      toast(error instanceof Error ? t("Não guardei no histórico: {error}", { error: error.message }) : t("Não guardei no histórico."));
       return null;
     }
   }, [changed, toast]);
@@ -61,7 +62,7 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
       await changed();
       return true;
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Não consegui apagar.");
+      toast(error instanceof Error ? error.message : t("Não consegui apagar."));
       return false;
     }
   }, [changed, toast]);

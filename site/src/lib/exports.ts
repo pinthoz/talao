@@ -1,4 +1,5 @@
 import { FIELD_LABELS } from "./format";
+import { t } from "./i18n";
 import type { FieldKey, Reading } from "./types";
 
 export function exportRecord(record: Reading) {
@@ -29,11 +30,11 @@ export function downloadCsv(record: Reading): void {
     return /[;"\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   const rows: unknown[][] = [
-    ["campo", "valor"],
-    ...(Object.entries(FIELD_LABELS) as [FieldKey, string][]).map(([key, label]) => [label, record.fields[key]]),
+    [t("campo"), t("valor")],
+    ...(Object.entries(FIELD_LABELS) as [FieldKey, string][]).map(([key, label]) => [t(label), record.fields[key]]),
   ];
   if (record.items) {
-    rows.push([], ["artigo", "quantidade", "valor", "categoria"]);
+    rows.push([], [t("artigo"), t("quantidade"), t("valor"), t("categoria")]);
     record.items.forEach((item) => rows.push([item.description, item.quantity, item.amount, item.category]));
   }
   const csv = "﻿" + rows.map((row) => row.map(cell).join(";")).join("\r\n");

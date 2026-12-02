@@ -8,6 +8,7 @@ import { useSettings } from "../../context/Settings";
 import * as api from "../../lib/api";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, euro, seconds } from "../../lib/format";
 import { makePhoto, makeThumb } from "../../lib/image";
+import { useT } from "../../lib/i18n";
 import type { Reading } from "../../lib/types";
 import { CategoryIcon, UploadIcon } from "../icons";
 import { usePageState } from "./usePageState";
@@ -20,6 +21,7 @@ const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replac
 
 export function BatchPage() {
   usePageState();
+  const t = useT();
   const { items: withItems } = useSettings();
   const { status, setReading } = useServer();
   const { keep } = useArchive();
@@ -59,14 +61,14 @@ export function BatchPage() {
           await keep(reading, (await makePhoto(job.file, result.rotation)) || undefined);
           update(job.key, { state: "done", reading, seconds: (performance.now() - started) / 1000 });
         } catch (error) {
-          update(job.key, { state: "error", error: error instanceof Error ? error.message : "erro" });
+          update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
         }
       }
     } finally {
       setRunning(false);
       setReading(false);
     }
-  }, [running, withItems, keep, setReading]);
+  }, [running, withItems, keep, setReading, t]);
 
   // Start as soon as there is something waiting.
   useEffect(() => {
@@ -90,45 +92,45 @@ export function BatchPage() {
   return (
     <main className="page batch">
       <header className="page-head">
-        <h1>Ler em lote</h1>
-        <p className="page-sub">Várias fotos de uma vez: são lidas uma a uma e ficam no histórico.</p>
+        <h1>{t("Ler em lote")}</h1>
+        <p className="page-sub">{t("Várias fotos de uma vez: são lidas uma a uma e ficam no histórico.")}</p>
       </header>
 
       <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/jpeg,image/png,image/webp"
         onChange={(event) => { add(event.target.files); event.target.value = ""; }} />
       <label className="batch-drop" htmlFor="batchInput">
         <UploadIcon />
-        <span className="blank-title">Larga aqui as fotos</span>
-        <span className="blank-hint">ou <u>escolhe várias</u> · JPG, PNG ou WebP</span>
+        <span className="blank-title">{t("Larga aqui as fotos")}</span>
+        <span className="blank-hint">{t("ou")} <u>{t("escolhe várias")}</u> · {t("JPG, PNG ou WebP")}</span>
       </label>
 
       {jobs.length > 0 && (
         <>
           <div className="batch-summary">
             <p>
-              <b>{done.length}</b> de {jobs.length} lidas{failed ? <> · <span className="err">{failed} com erro</span></> : null}
-              {done.length > 0 && <> · total <b>{euro(total)}</b></>}
+              <b>{done.length}</b> {t("de {n} lidas", { n: jobs.length })}{failed ? <> · <span className="err">{t("{n} com erro", { n: failed })}</span></> : null}
+              {done.length > 0 && <> · {t("total")} <b>{euro(total)}</b></>}
             </p>
             <div className="page-tools">
-              {running && <button type="button" className="link-button" onClick={() => { stop.current = true; }}>parar depois desta</button>}
-              {!running && waiting > 0 && <button type="button" className="link-button" onClick={() => { stop.current = false; void run(); }}>continuar</button>}
-              {!running && <button type="button" className="link-button" onClick={() => setJobs([])}>limpar a lista</button>}
-              {done.length > 0 && <Link className="link-button" to="/historico?sort=read_at:desc">ver no histórico</Link>}
+              {running && <button type="button" className="link-button" onClick={() => { stop.current = true; }}>{t("parar depois desta")}</button>}
+              {!running && waiting > 0 && <button type="button" className="link-button" onClick={() => { stop.current = false; void run(); }}>{t("continuar")}</button>}
+              {!running && <button type="button" className="link-button" onClick={() => setJobs([])}>{t("limpar a lista")}</button>}
+              {done.length > 0 && <Link className="link-button" to="/historico?sort=read_at:desc">{t("ver no histórico")}</Link>}
             </div>
           </div>
-          {status && !status.server_running && <p className="err">O servidor do modelo não está a correr: escolhe um modelo no menu de cima.</p>}
+          {status && !status.server_running && <p className="err">{t("O servidor do modelo não está a correr: escolhe um modelo no menu de cima.")}</p>}
           <ol className="ledger batch-list">
             {jobs.map((job) => {
               const reading = job.reading;
               const row = (
                 <>
                   {reading?.thumb ? <img src={reading.thumb} alt="" /> : <span className="thumb-blank" />}
-                  <span className={`job-state ${job.state}`}>{STATE_LABEL[job.state]}{job.seconds ? ` · ${seconds(job.seconds)}` : ""}</span>
+                  <span className={`job-state ${job.state}`}>{t(STATE_LABEL[job.state])}{job.seconds ? ` · ${seconds(job.seconds)}` : ""}</span>
                   <span className="ledger-who">
                     <b>{reading?.fields.company || job.file.name}</b>
                     <small>{job.error ?? (reading ? job.file.name : `${Math.round(job.file.size / 1024)} KB`)}</small>
                   </span>
-                  <span className="ledger-cat">{reading?.receipt_category && <><CategoryIcon name={reading.receipt_category} />{reading.receipt_category}</>}</span>
+                  <span className="ledger-cat">{reading?.receipt_category && <><CategoryIcon name={reading.receipt_category} />{t(reading.receipt_category)}</>}</span>
                   <span className="ledger-total">{reading?.fields.total ? `${reading.fields.total} €` : ""}</span>
                 </>
               );

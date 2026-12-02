@@ -7,13 +7,16 @@ import { useSettings } from "../../context/Settings";
 import { useToast } from "../../context/Toasts";
 import * as api from "../../lib/api";
 import { copyJson, downloadCsv } from "../../lib/exports";
-import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, seconds, turnLabel } from "../../lib/format";
+import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, prefersReducedMotion, seconds, turnLabel } from "../../lib/format";
 import { isLandscape, makePhoto, makeThumb, uprightPhotoUrl } from "../../lib/image";
+import { useT } from "../../lib/i18n";
 import { sound } from "../../lib/sound";
 import type { ReadState, Reading } from "../../lib/types";
 import { useNavigate } from "@/lib/router";
 import { useDebouncedEdit } from "./useDebouncedEdit";
+import { CameraIcon } from "../icons";
 import { Archive } from "./Archive";
+import { HowItWorks } from "./HowItWorks";
 import { DropZone } from "./DropZone";
 import { PaperTable } from "./PaperTable";
 import { Photo } from "./Photo";
@@ -24,13 +27,16 @@ interface Shown { src: string; caption: ReactNode }
 
 export function ReadPage() {
   const toast = useToast();
+  const t = useT();
   const { items: withItems } = useSettings();
   const { status, served, setReading, refresh } = useServer();
   const { keep } = useArchive();
   const navigate = useNavigate();
 
   const [state, setState] = useState<ReadState>("empty");
-  const [line, setLine] = useState<ReactNode>(null);
+  // The line above the printer, kept as a function so it follows a language switch.
+  const [line, setLineRender] = useState<(() => ReactNode) | null>(null);
+  const setLine = useCallback((render: (() => ReactNode) | null) => setLineRender(() => render), []);
   const [photo, setPhoto] = useState<Shown | null>(null);
   const [current, setCurrent] = useState<Reading | null>(null);
   const [printKey, setPrintKey] = useState(0);
@@ -62,20 +68,22 @@ export function ReadPage() {
 
   const readFile = useCallback(async (file: File | undefined) => {
     if (!file) return;
-    if (stateRef.current === "reading" || status?.switching) { toast("Espera que acabe."); return; }
-    if (!ACCEPTED_TYPES.includes(file.type)) { toast("Usa uma foto JPG, PNG ou WebP."); return; }
-    if (file.size > MAX_IMAGE_BYTES) { toast("A imagem tem mais de 25 MB."); return; }
-    const name = file.name || "imagem colada";
+    if (stateRef.current === "reading" || status?.switching) { toast(t("Espera que acabe.")); return; }
+    if (!ACCEPTED_TYPES.includes(file.type)) { toast(t("Usa uma foto JPG, PNG ou WebP.")); return; }
+    if (file.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB.")); return; }
+    const name = file.name || t("imagem colada");
     showPhoto(URL.createObjectURL(file), <><span>{name}</span><span>{Math.round(file.size / 1024)} KB</span></>);
     setCurrent(null);
     setState("reading");
     const started = performance.now();
     // The server turns a landscape photo upright before reading it.
     const landscape = await isLandscape(file);
-    const model = served?.name ?? "o modelo";
-    const tick = () => setLine(<>
-      {landscape ? "foto na horizontal: a endireitar · " : ""}a ler{withItems ? " campos e artigos" : ""} com <b>{model}</b> · {seconds((performance.now() - started) / 1000)}
-    </>);
+    const tick = () => {
+      const elapsed = (performance.now() - started) / 1000;
+      setLine(() => <>
+        {landscape ? t("foto na horizontal: a endireitar · ") : ""}{withItems ? t("a ler campos e artigos com") : t("a ler com")} <b>{served?.name ?? t("o modelo")}</b> · {seconds(elapsed)}
+      </>);
+    };
     tick();
     const timer = window.setInterval(tick, 100);
     try {
@@ -86,22 +94,24 @@ export function ReadPage() {
       };
       if (result.rotation) {
         const upright = await uprightPhotoUrl(file, result.rotation);
-        if (upright) showPhoto(upright, <><span>{name}</span><span>endireitada · {turnLabel(result.rotation)}</span></>);
+        if (upright) showPhoto(upright, <><span>{name}</span><span>{t("endireitada · {turn}", { turn: turnLabel(result.rotation) })}</span></>);
       }
       window.clearInterval(timer);
       setState("done");
-      const fixed = result.rotation === 180 ? " · estava de pernas para o ar, endireitei-a"
-        : result.rotation ? " · estava deitada, endireitei-a" : "";
-      setLine(<>lido em <b>{seconds(result.seconds.total)}</b>{fixed}</>);
+      setLine(() => <>
+        {t("lido em")} <b>{seconds(result.seconds.total)}</b>
+        {result.rotation === 180 ? t(" · estava de pernas para o ar, endireitei-a") : result.rotation ? t(" · estava deitada, endireitei-a") : ""}
+      </>);
       print(reading);
       void makePhoto(file, result.rotation).then((photo) => keep(reading, photo || undefined));
     } catch (error) {
       window.clearInterval(timer);
       setState("error");
-      setLine(<span className="err">{error instanceof Error ? error.message : "Erro ao ler a fatura."}</span>);
+      const message = error instanceof Error ? error.message : "";
+      setLine(() => <span className="err">{message || t("Erro ao ler a fatura.")}</span>);
       void refresh();
     }
-  }, [status?.switching, served, withItems, toast, showPhoto, print, keep, refresh]);
+  }, [status?.switching, served, withItems, toast, t, showPhoto, print, keep, refresh, setLine]);
 
   // Drop anywhere on the page, or paste an image.
   const read = useRef(readFile);
@@ -143,13 +153,35 @@ export function ReadPage() {
 
   const edit = useDebouncedEdit(setCurrent, keep);
 
-  const again = () => {
-    setCurrent(null);
-    setPhoto(null);
-    setLine(null);
-    setState("empty");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  // The next invoice: straight to the file picker (the camera on a phone), from the
+  // finished slip or after an error; always in sight at the bottom of the screen.
+  const showNext = (state === "done" && printed) || state === "error";
+  const readNext = (file: File | undefined) => {
+    if (!file) return;
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    void readFile(file);
   };
+  const next = showNext ? (
+    <div className="next">
+      <input type="file" id="nextInput" className="visually-hidden" accept="image/jpeg,image/png,image/webp"
+        aria-label={t("Ler outra fatura: escolher a foto")}
+        onChange={(event) => { readNext(event.target.files?.[0]); event.target.value = ""; }} />
+      <label className="next-button" htmlFor="nextInput" title={t("Também podes largar a foto em qualquer lado, ou colar com Ctrl+V")}>
+        <span className="next-stub"><CameraIcon /></span>
+        <span className="next-text">
+          <small>{state === "error" ? t("não deu · outra vez") : t("próxima")}</small>
+          <span className="only-mouse">{state === "error" ? t("tentar outra foto") : t("ler outra fatura")}</span>
+          <span className="only-touch">{state === "error" ? t("tirar outra foto") : t("fotografar outra")}</span>
+        </span>
+      </label>
+      {current && state === "done" && (
+        <div className="next-tools">
+          <button type="button" onClick={() => void copyJson(current).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
+          <button type="button" onClick={() => downloadCsv(current)}>{t("descarregar csv")}</button>
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <>
@@ -157,10 +189,10 @@ export function ReadPage() {
         <section className="stage">
           <PaperTable active={state === "empty"} />
           <DropZone onFile={(file) => void readFile(file)} />
-          {photo && state !== "empty" && <Photo src={photo.src} caption={photo.caption} state={state} />}
+          {photo && state !== "empty" && <Photo src={photo.src} caption={photo.caption} state={state} action={next} />}
         </section>
         <aside className="out" aria-live="polite">
-          <p className="status">{line}</p>
+          <p className="status">{line?.()}</p>
           <Printer />
           <div className="feed">
             {current && (
@@ -168,16 +200,11 @@ export function ReadPage() {
                 onPrinted={() => setPrinted(true)} />
             )}
           </div>
-          {current && printed && (
-            <nav className="actions">
-              <button type="button" onClick={() => void copyJson(current).then(() => toast("JSON copiado"))}>copiar json</button>
-              <button type="button" onClick={() => downloadCsv(current)}>descarregar csv</button>
-              <button type="button" onClick={again}>nova fatura</button>
-            </nav>
-          )}
         </aside>
       </main>
-      <Archive onOpen={(entry) => navigate(`/historico/${encodeURIComponent(entry.id)}`)} disabled={state === "reading"} />
+      {/* Before the first reading: how it goes; after one: the latest readings. */}
+      {state === "empty" ? <HowItWorks />
+        : <Archive onOpen={(entry) => navigate(`/historico/${encodeURIComponent(entry.id)}`)} disabled={state === "reading"} />}
     </>
   );
 }

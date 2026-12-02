@@ -1,6 +1,8 @@
 // The page's calls to the FastAPI app. Errors come back as {"error": "<Portuguese text>"}.
 import type { Health, HistoryFilters, ReadResult, Reading, ReadingsPage, ServerStatus, Stats, Storage } from "./types";
 
+import { t } from "./i18n";
+
 export class ApiFailure extends Error {}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -9,7 +11,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try { payload = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {
     const message = (payload as { error?: unknown } | null)?.error;
-    throw new ApiFailure(typeof message === "string" ? message : `Erro ${response.status}`);
+    throw new ApiFailure(typeof message === "string" ? t(message) : t("Erro {status}", { status: response.status }));
   }
   return payload as T;
 }

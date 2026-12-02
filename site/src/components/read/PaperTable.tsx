@@ -3,6 +3,7 @@
 // picked up, thrown and crumpled (paperPhysics.ts).
 import { useEffect, useRef, type CSSProperties } from "react";
 import { prefersReducedMotion } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import { startTablePhysics, type ScrapSpec } from "./paperPhysics";
 
 interface Scrap extends ScrapSpec {
@@ -10,7 +11,7 @@ interface Scrap extends ScrapSpec {
   d: number; w: string; o: number; push: [string, string]; stamp?: boolean; desktopOnly?: boolean;
 }
 
-// Made-up shops; every total is the sum of its lines.
+// Made-up Portuguese shops (their receipts stay in Portuguese); every total is the sum of its lines.
 const SCRAPS: Scrap[] = [
   { shop: "padaria do largo", meta: "fatura simplificada", lines: [["pão de forma", "1,85"], ["croissant ×2", "2,40"], ["galão", "1,10"]], total: "5,35",
     x: "-1%", y: "9%", r: "6deg", d: 0.8, w: "188px", o: 0.6, push: ["-50px", "-30px"] },
@@ -30,6 +31,7 @@ const vars = (values: Record<string, string | number>) => values as CSSPropertie
 
 export function PaperTable({ active }: { active: boolean }) {
   const table = useRef<HTMLDivElement>(null);
+  const t = useT();
   const activeRef = useRef(active);
   activeRef.current = active;
 
@@ -72,7 +74,7 @@ export function PaperTable({ active }: { active: boolean }) {
                 <span className="scrap-line" key={item}><span>{item}</span><i /><span>{value}</span></span>
               ))}
               <span className="scrap-total"><span>total</span><b>{s.total} €</b></span>
-              {s.stamp && <span className="scrap-stamp">confere</span>}
+              {s.stamp && <span className="scrap-stamp">{t("confere")}</span>}
               <span className="scrap-creases" />
             </div>
           </div>

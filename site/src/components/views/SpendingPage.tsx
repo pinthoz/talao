@@ -5,6 +5,7 @@ import { Link, useNavigate } from "@/lib/router";
 import { useArchive } from "../../context/Archive";
 import * as api from "../../lib/api";
 import { dayLabel, euro, isoDay, monthLabel } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import type { Stats } from "../../lib/types";
 import { CategoryIcon } from "../icons";
 import { usePageState } from "./usePageState";
@@ -50,6 +51,7 @@ const width = (value: number, max: number) => ({ "--w": `${max ? Math.max(1.5, (
 
 export function SpendingPage() {
   usePageState();
+  const t = useT();
   const navigate = useNavigate();
   const { version } = useArchive();
   const [preset, setPreset] = useState<Preset>("month");
@@ -99,47 +101,47 @@ export function SpendingPage() {
   return (
     <main className="page spending">
       <header className="page-head">
-        <h1>Despesas</h1>
-        <p className="page-sub">{from || to ? <>de {dayLabel(from)} a {dayLabel(to)}</> : stats?.first_date ? <>de {dayLabel(stats.first_date)} a {dayLabel(stats.last_date ?? "")}</> : "todas as faturas"}</p>
+        <h1>{t("Despesas")}</h1>
+        <p className="page-sub">{from || to ? t("de {from} a {to}", { from: dayLabel(from), to: dayLabel(to) }) : stats?.first_date ? t("de {from} a {to}", { from: dayLabel(stats.first_date), to: dayLabel(stats.last_date ?? "") }) : t("todas as faturas")}</p>
       </header>
 
       <div className="filters">
-        <div className="chips" role="radiogroup" aria-label="Período">
+        <div className="chips" role="radiogroup" aria-label={t("Período")}>
           {PRESETS.map((option) => (
             <button key={option.value} type="button" role="radio" aria-checked={preset === option.value}
-              className="chip" onClick={() => setPreset(option.value)}>{option.label}</button>
+              className="chip" onClick={() => setPreset(option.value)}>{t(option.label)}</button>
           ))}
         </div>
         {preset === "custom" && (
           <>
-            <label className="field-label">de <input type="date" className="field" value={custom[0]} onChange={(event) => setCustom([event.target.value, custom[1]])} /></label>
-            <label className="field-label">a <input type="date" className="field" value={custom[1]} onChange={(event) => setCustom([custom[0], event.target.value])} /></label>
+            <label className="field-label">{t("de")} <input type="date" className="field" value={custom[0]} onChange={(event) => setCustom([event.target.value, custom[1]])} /></label>
+            <label className="field-label">{t("a")} <input type="date" className="field" value={custom[1]} onChange={(event) => setCustom([custom[0], event.target.value])} /></label>
           </>
         )}
       </div>
 
       {error && <p className="err">{error}</p>}
       {stats && stats.count === 0 && (
-        <div className="empty-note"><p>Sem faturas neste período. {preset !== "all" && <button type="button" className="link-button" onClick={() => setPreset("all")}>ver tudo</button>} · <Link to="/">ler uma fatura →</Link></p></div>
+        <div className="empty-note"><p>{t("Sem faturas neste período.")} {preset !== "all" && <button type="button" className="link-button" onClick={() => setPreset("all")}>{t("ver tudo")}</button>} · <Link to="/">{t("ler uma fatura →")}</Link></p></div>
       )}
       {stats && stats.count > 0 && (
         <>
           <section className="kpis">
-            <div className="kpi hero"><span className="label">gasto</span><b>{euro(stats.total)}</b></div>
-            <div className="kpi"><span className="label">faturas</span><b>{stats.count}</b></div>
-            <div className="kpi"><span className="label">média por fatura</span><b>{euro(stats.average)}</b></div>
-            <div className="kpi"><span className="label">iva pago</span><b>{euro(stats.iva)}</b></div>
+            <div className="kpi hero"><span className="label">{t("gasto")}</span><b>{euro(stats.total)}</b></div>
+            <div className="kpi"><span className="label">{t("faturas")}</span><b>{stats.count}</b></div>
+            <div className="kpi"><span className="label">{t("média por fatura")}</span><b>{euro(stats.average)}</b></div>
+            <div className="kpi"><span className="label">{t("iva pago")}</span><b>{euro(stats.iva)}</b></div>
           </section>
 
           <div className="panels">
             <section className="panel">
-              <h2>por categoria</h2>
+              <h2>{t("por categoria")}</h2>
               <ol className="hbars">
                 {stats.by_category.map((row) => (
                   <li key={row.category}>
                     <button type="button" className="hbar" onClick={() => history({ category: row.category })}
-                      data-tip={`${row.category}: ${euro(row.total)} · ${row.count} ${row.count === 1 ? "fatura" : "faturas"}`}>
-                      <span className="hbar-name"><CategoryIcon name={row.category} />{row.category}</span>
+                      data-tip={`${t(row.category)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`}>
+                      <span className="hbar-name"><CategoryIcon name={row.category} />{t(row.category)}</span>
                       <span className="hbar-track"><i style={width(row.total, maxCategory)} /></span>
                       <span className="hbar-value">{euro(row.total)}<small>{pct(row.total, stats.total)}</small></span>
                     </button>
@@ -149,12 +151,12 @@ export function SpendingPage() {
             </section>
 
             <section className="panel">
-              <h2>{yearly ? "por ano" : "por mês"}</h2>
+              <h2>{yearly ? t("por ano") : t("por mês")}</h2>
               <div className="vbars" style={{ "--n": columns.length } as CSSProperties}>
                 {columns.map((row) => (
                   <button key={row.key} type="button" className={`vbar${row.total === maxMonth ? " top" : ""}`}
                     onClick={() => history(columnRange(row.key))}
-                    data-tip={`${columnLabel(row.key)}: ${euro(row.total)} · ${row.count} ${row.count === 1 ? "fatura" : "faturas"}`}>
+                    data-tip={`${columnLabel(row.key)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`}>
                     <span className="vbar-value">{row.total === maxMonth ? euro(row.total) : ""}</span>
                     <span className="vbar-track"><i style={{ "--h": `${maxMonth ? Math.max(row.total ? 2 : 0, (row.total / maxMonth) * 100) : 0}%` } as CSSProperties} /></span>
                     <span className="vbar-label">{columnLabel(row.key, true)}</span>
@@ -164,13 +166,13 @@ export function SpendingPage() {
             </section>
 
             <section className="panel">
-              <h2>onde gastas mais</h2>
+              <h2>{t("onde gastas mais")}</h2>
               <ol className="hbars">
                 {stats.top_companies.map((row) => (
                   <li key={row.company}>
                     <button type="button" className="hbar" onClick={() => history({ q: row.company })}
-                      data-tip={`${row.company}: ${euro(row.total)} · ${row.count} ${row.count === 1 ? "fatura" : "faturas"}`}>
-                      <span className="hbar-name">{row.company}</span>
+                      data-tip={`${row.company === "sem emitente" ? t(row.company) : row.company}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`}>
+                      <span className="hbar-name">{row.company === "sem emitente" ? t(row.company) : row.company}</span>
                       <span className="hbar-track"><i style={width(row.total, maxCompany)} /></span>
                       <span className="hbar-value">{euro(row.total)}<small>{row.count}×</small></span>
                     </button>

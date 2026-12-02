@@ -8,18 +8,20 @@ import { ArchiveProvider } from "../context/Archive";
 import { ServerProvider, useServer } from "../context/Server";
 import { SettingsProvider } from "../context/Settings";
 import { ToastProvider } from "../context/Toasts";
+import { LanguageProvider, useT } from "../lib/i18n";
 import { Header } from "./Header";
 
 function Notices() {
   const { appDown, status } = useServer();
+  const t = useT();
   if (appDown) {
-    return <div className="app-down" role="alert"><b>Sem ligação ao site.</b> Verifica a internet; a página volta sozinha.</div>;
+    return <div className="app-down" role="alert"><b>{t("Sem ligação ao site.")}</b> {t("Verifica a internet; a página volta sozinha.")}</div>;
   }
   if (status && status.reachable === false) {
     return (
       <div className="app-down" role="status">
-        <b>O computador com o modelo está desligado.</b> O histórico e as despesas funcionam; para ler faturas,
-        liga-o e corre <code>.\scripts\tunnel.ps1</code>.
+        <b>{t("O computador com o modelo está desligado.")}</b> {t("O histórico e as despesas funcionam; para ler faturas, liga-o e corre")}{" "}
+        <code>.\scripts\tunnel.ps1</code>.
       </div>
     );
   }
@@ -31,6 +33,7 @@ export function Shell({ account, children }: { account: Account; children: React
   useEffect(() => setReady(true), []);
   if (!ready) return null;
   return (
+    <LanguageProvider>
     <AccountContext.Provider value={account}>
       <ToastProvider>
         <SettingsProvider>
@@ -44,5 +47,6 @@ export function Shell({ account, children }: { account: Account; children: React
         </SettingsProvider>
       </ToastProvider>
     </AccountContext.Provider>
+    </LanguageProvider>
   );
 }

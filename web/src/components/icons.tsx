@@ -41,6 +41,14 @@ export function LoupeIcon() {
   );
 }
 
+export function CameraIcon() {
+  return (
+    <svg className="camera-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 8.5h3.2l1.6-2.5h7.4l1.6 2.5h3.2v10.5h-17z" /><circle cx="12" cy="13.5" r="3.4" />
+    </svg>
+  );
+}
+
 export function UploadIcon() {
   return (
     <svg className="blank-icon" viewBox="0 0 48 48" aria-hidden="true">

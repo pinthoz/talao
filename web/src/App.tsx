@@ -11,21 +11,24 @@ import { ArchiveProvider } from "./context/Archive";
 import { ServerProvider, useServer } from "./context/Server";
 import { SettingsProvider } from "./context/Settings";
 import { ToastProvider } from "./context/Toasts";
+import { LanguageProvider, useT } from "./lib/i18n";
 
 /** When the app (FastAPI) does not answer, say so and how to start it. */
 function AppDownNotice() {
   const { appDown } = useServer();
+  const t = useT();
   if (!appDown) return null;
   return (
     <div className="app-down" role="alert">
-      <b>A app não está a responder.</b> Arranca-a noutra janela com <code>.\scripts\start.ps1</code>
-      {" "}(ou usa <code>.\scripts\dev.ps1</code>, que arranca a app e esta página de uma vez). A página volta sozinha.
+      <b>{t("A app não está a responder.")}</b> {t("Arranca-a noutra janela com")} <code>.\scripts\start.ps1</code>
+      {" "}{t("ou com")} <code>.\scripts\dev.ps1</code>{t(", que arranca também esta página. A página volta sozinha.")}
     </div>
   );
 }
 
 export function App() {
   return (
+    <LanguageProvider>
     <ToastProvider>
       <SettingsProvider>
         <ServerProvider>
@@ -45,5 +48,6 @@ export function App() {
         </ServerProvider>
       </SettingsProvider>
     </ToastProvider>
+    </LanguageProvider>
   );
 }

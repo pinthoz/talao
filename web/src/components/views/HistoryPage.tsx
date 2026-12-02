@@ -6,6 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useArchive } from "../../context/Archive";
 import * as api from "../../lib/api";
 import { dayLabel, euro } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import type { HistoryFilters, ReadingsPage } from "../../lib/types";
 import { CATEGORIES, CategoryIcon } from "../icons";
 import { usePageState } from "./usePageState";
@@ -21,6 +22,7 @@ const PAGE = 50;
 
 export function HistoryPage() {
   usePageState();
+  const t = useT();
   const { version } = useArchive();
   const [params, setParams] = useSearchParams();
   const [page, setPage] = useState<ReadingsPage | null>(null);
@@ -63,38 +65,38 @@ export function HistoryPage() {
   return (
     <main className="page">
       <header className="page-head">
-        <h1>Histórico</h1>
+        <h1>{t("Histórico")}</h1>
         <p className="page-sub">
-          {page ? <>{page.total} {page.total === 1 ? "fatura" : "faturas"}{filtered ? (page.total === 1 ? " encontrada" : " encontradas") : ""} · <b>{euro(page.sum)}</b></> : "…"}
+          {page ? <>{t(page.total === 1 ? "{n} fatura" : "{n} faturas", { n: page.total })}{filtered ? t(page.total === 1 ? " encontrada" : " encontradas") : ""} · <b>{euro(page.sum)}</b></> : "…"}
         </p>
       </header>
 
       <div className="filters" role="search">
-        <input type="search" className="field grow" placeholder="procurar emitente, NIF, artigo…" value={search}
-          onChange={(event) => setSearch(event.target.value)} aria-label="Procurar" />
-        <select className="field" value={filters.category} onChange={(event) => set("category", event.target.value)} aria-label="Categoria">
-          <option value="">todas as categorias</option>
-          {CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
-          <option value="sem categoria">sem categoria</option>
+        <input type="search" className="field grow" placeholder={t("procurar emitente, NIF, artigo…")} value={search}
+          onChange={(event) => setSearch(event.target.value)} aria-label={t("Procurar")} />
+        <select className="field" value={filters.category} onChange={(event) => set("category", event.target.value)} aria-label={t("Categoria")}>
+          <option value="">{t("todas as categorias")}</option>
+          {CATEGORIES.map((category) => <option key={category} value={category}>{t(category)}</option>)}
+          <option value="sem categoria">{t("sem categoria")}</option>
         </select>
-        <label className="field-label">de <input type="date" className="field" value={filters.date_from} onChange={(event) => set("date_from", event.target.value)} /></label>
-        <label className="field-label">a <input type="date" className="field" value={filters.date_to} onChange={(event) => set("date_to", event.target.value)} /></label>
-        <select className="field" value={`${filters.sort}:${filters.order}`} onChange={(event) => set("sort", event.target.value)} aria-label="Ordenar">
-          {SORTS.map((sort) => <option key={sort.value} value={sort.value}>{sort.label}</option>)}
+        <label className="field-label">{t("de")} <input type="date" className="field" value={filters.date_from} onChange={(event) => set("date_from", event.target.value)} /></label>
+        <label className="field-label">{t("a")} <input type="date" className="field" value={filters.date_to} onChange={(event) => set("date_to", event.target.value)} /></label>
+        <select className="field" value={`${filters.sort}:${filters.order}`} onChange={(event) => set("sort", event.target.value)} aria-label={t("Ordenar")}>
+          {SORTS.map((sort) => <option key={sort.value} value={sort.value}>{t(sort.label)}</option>)}
         </select>
-        {filtered && <button type="button" className="link-button" onClick={() => { setSearch(""); setParams({}, { replace: true }); }}>limpar filtros</button>}
+        {filtered && <button type="button" className="link-button" onClick={() => { setSearch(""); setParams({}, { replace: true }); }}>{t("limpar filtros")}</button>}
       </div>
 
       <div className="page-tools">
-        <a className="link-button" href={api.exportUrl("csv", filters)}>exportar csv</a>
-        <a className="link-button" href={api.exportUrl("items", filters)}>csv com artigos</a>
+        <a className="link-button" href={api.exportUrl("csv", filters)}>{t("exportar csv")}</a>
+        <a className="link-button" href={api.exportUrl("items", filters)}>{t("csv com artigos")}</a>
       </div>
 
       {error && <p className="err">{error}</p>}
       {page && !page.total && (
         <div className="empty-note">
-          {filtered ? <p>Nada encontrado com estes filtros.</p>
-            : <p>Ainda não há faturas no histórico. <Link to="/">Lê a primeira →</Link></p>}
+          {filtered ? <p>{t("Nada encontrado com estes filtros.")}</p>
+            : <p>{t("Ainda não há faturas no histórico.")} <Link to="/">{t("Lê a primeira →")}</Link></p>}
         </div>
       )}
       {page && page.total > 0 && (
@@ -103,22 +105,22 @@ export function HistoryPage() {
             <li key={reading.id}>
               <Link to={`/historico/${encodeURIComponent(reading.id)}`} className="ledger-row">
                 <img src={reading.thumb || undefined} alt="" />
-                <span className="ledger-date">{reading.fields.date ? dayLabel(reading.fields.date) : "sem data"}</span>
+                <span className="ledger-date">{reading.fields.date ? dayLabel(reading.fields.date) : t("sem data")}</span>
                 <span className="ledger-who">
-                  <b>{reading.fields.company || "sem emitente"}</b>
-                  <small>{[reading.fields.invoice_number, reading.fields.nif_seller && `NIF ${reading.fields.nif_seller}`].filter(Boolean).join(" · ") || reading.name}</small>
+                  <b>{reading.fields.company || t("sem emitente")}</b>
+                  <small>{[reading.fields.invoice_number, reading.fields.nif_seller && t("NIF {nif}", { nif: reading.fields.nif_seller })].filter(Boolean).join(" · ") || reading.name}</small>
                 </span>
                 <span className="ledger-cat">
-                  {reading.receipt_category ? <><CategoryIcon name={reading.receipt_category} />{reading.receipt_category}</> : <span className="muted">—</span>}
+                  {reading.receipt_category ? <><CategoryIcon name={reading.receipt_category} />{t(reading.receipt_category)}</> : <span className="muted">—</span>}
                 </span>
-                <span className="ledger-total">{reading.fields.total ? `${reading.fields.total} €` : "—"}{reading.edited && <i title="corrigida à mão">✎</i>}</span>
+                <span className="ledger-total">{reading.fields.total ? `${reading.fields.total} €` : "—"}{reading.edited && <i title={t("corrigida à mão")}>✎</i>}</span>
               </Link>
             </li>
           ))}
         </ol>
       )}
       {page && page.readings.length < page.total && (
-        <button type="button" className="more" onClick={() => setLimit((l) => l + PAGE)}>mostrar mais ({page.total - page.readings.length})</button>
+        <button type="button" className="more" onClick={() => setLimit((l) => l + PAGE)}>{t("mostrar mais ({n})", { n: page.total - page.readings.length })}</button>
       )}
     </main>
   );
