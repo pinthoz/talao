@@ -1,0 +1,119 @@
+// The model runs on a computer (the talão app, `scripts/tunnel.ps1`), reached
+// through a tunnel. That computer registers its current address here; the key
+// (TALAO_API_KEY) is shared between the two and never reaches the browser.
+import type { ReadResult, ServerStatus } from "@/lib/types";
+import { query } from "./db";
+import { HttpError } from "./http";
+
+const PC_OFF = "O computador com o modelo não está ligado. Liga-o e corre .\\scripts\\tunnel.ps1.";
+
+export function apiKey(): string {
+  return process.env.TALAO_API_KEY ?? "";
+}
+
+export async function modelUrl(): Promise<string> {
+  const rows = await query<{ url: string }>("SELECT url FROM model_endpoint WHERE id = 1");
+  return (rows[0]?.url || process.env.TALAO_MODEL_URL || "").replace(/\/+$/, "");
+}
+
+export async function registerModelUrl(url: string): Promise<void> {
+  await query(
+    `INSERT INTO model_endpoint (id, url, updated_at) VALUES (1, $1, now())
+     ON CONFLICT (id) DO UPDATE SET url = EXCLUDED.url, updated_at = now()`, [url]);
+}
+
+async function call(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
+  const base = await modelUrl();
+  if (!base) throw new HttpError(503, PC_OFF);
+  try {
+    return await fetch(`${base}${path}`, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${apiKey()}` },
+      signal: AbortSignal.timeout(timeoutMs),
+      cache: "no-store",
+    });
+  } catch {
+    throw new HttpError(503, PC_OFF);
+  }
+}
+
+interface Health { model_server: "up" | "down"; served_model: string | null; switching: boolean }
+interface Models { served: string | null; models: { id: string; name: string; note: string; available: boolean }[] }
+
+/** What the header's model button shows. `reachable` is false when the computer is off. */
+export async function status(): Promise<ServerStatus> {
+  const off: ServerStatus = { server_running: false, served: null, switching: null, busy: false, models: [], can_switch: false, reachable: false };
+  try {
+    const [health, models] = await Promise.all([call("/v1/health", {}, 4000), call("/v1/models", {}, 4000)]);
+    if (!health.ok) return off;
+    const h = (await health.json()) as Health;
+    const m = models.ok ? ((await models.json()) as Models) : { served: h.served_model, models: [] };
+    return {
+      server_running: h.model_server === "up",
+      served: h.served_model,
+      switching: h.switching ? "outro modelo" : null,
+      busy: false,
+      models: m.models.map(({ id, name, note, available }) => ({ id, name, note, available })),
+      can_switch: false,
+      reachable: true,
+    };
+  } catch {
+    return off;
+  }
+}
+
+// The /v1 answer (app/api_v1.py public_result) in the page's own shape.
+interface PublicInvoice {
+  model: { id: string; name: string };
+  fields: ReadResult["fields"];
+  checks: { nif_seller_valid: boolean | null; nif_buyer_valid: boolean | null; items_sum: number | null; items_match_total: boolean | null };
+  items: { description: string; quantity: string; amount: string; category: string | null; section: string | null }[] | null;
+  category: string | null;
+  orientation: { rotation_ccw: number; method: string };
+  timings: { orientation_s: number | null; fields_s: number | null; total_s: number | null };
+}
+
+const comma = (value: number | null) => (value === null ? "" : value.toFixed(2).replace(".", ","));
+
+function toReadResult(invoice: PublicInvoice): ReadResult {
+  const items = invoice.items?.map((item) => ({
+    description: item.description, quantity: item.quantity, amount: item.amount,
+    category: item.category ?? "", section: item.section ?? "",
+  })) ?? null;
+  return {
+    model: invoice.model,
+    fields: invoice.fields,
+    nif_valid: { nif_seller: invoice.checks.nif_seller_valid, nif_buyer: invoice.checks.nif_buyer_valid },
+    items,
+    items_check: items ? { items_sum: comma(invoice.checks.items_sum), total: invoice.fields.total, matches_total: invoice.checks.items_match_total } : null,
+    receipt_category: invoice.category,
+    rotation: invoice.orientation.rotation_ccw,
+    orientation: { method: invoice.orientation.method },
+    seconds: {
+      orientation: invoice.timings.orientation_s ?? undefined,
+      fields: invoice.timings.fields_s ?? undefined,
+      total: invoice.timings.total_s ?? 0,
+    },
+  };
+}
+
+const MODEL_ERRORS: Record<string, [number, string]> = {
+  model_server_down: [503, "O modelo não está a correr no computador. Escolhe um modelo na app local (porta 8790)."],
+  switching_model: [503, "O computador está a trocar de modelo. Tenta daqui a um minuto."],
+  unsupported_image: [415, "Não consegui abrir esta imagem. Usa JPEG, PNG ou WebP."],
+  too_large: [413, "A imagem é demasiado grande."],
+  no_image: [400, "Não recebi nenhuma imagem."],
+  unauthorized: [502, "O computador recusou a chave da API (TALAO_API_KEY diferente nos dois lados)."],
+};
+
+export async function extract(image: ArrayBuffer, contentType: string, items: boolean): Promise<ReadResult> {
+  const response = await call(`/v1/extract?items=${items ? "true" : "false"}`, {
+    method: "POST", headers: { "Content-Type": contentType || "application/octet-stream" }, body: image,
+  }, 55_000);
+  const payload = await response.json().catch(() => null) as (PublicInvoice & { error?: { code?: string } }) | null;
+  if (!response.ok || !payload) {
+    const [status, message] = MODEL_ERRORS[payload?.error?.code ?? ""] ?? [502, "O computador do modelo respondeu com um erro."];
+    throw new HttpError(status, message);
+  }
+  return toReadResult(payload);
+}

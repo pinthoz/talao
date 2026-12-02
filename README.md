@@ -5,7 +5,7 @@ company, tax IDs, date, invoice number, total, VAT and the purchased items with
 a category each. Everything runs on this computer, with a fine-tuned
 Qwen3-VL-4B served by llama.cpp; nothing is sent anywhere.
 
-<p align="center"><img src="app/static/logo.png" width="96" alt=""></p>
+<p align="center"><img src="web/public/logo.png" width="96" alt=""></p>
 
 - Drop, paste or photograph an invoice; the result comes out of a printer as a
   receipt, with a stamp when the items add up to the total.
@@ -15,6 +15,18 @@ Qwen3-VL-4B served by llama.cpp; nothing is sent anywhere.
   (PaddleOCR's PP-LCNet_x1_0_doc_ori, about 30 ms on the CPU). When it is unsure,
   the invoice model reads both turns and keeps the more plausible one.
 - The model menu shows the model llama-server is serving and switches it.
+- Views: **ler** (one invoice), **histórico** (every reading kept on this
+  computer, with its photo: search, filter by category and dates, open, correct,
+  delete, export CSV), **despesas** (spending for a period: total, VAT, by
+  category, by month or year, by shop; every bar opens the matching history),
+  **lote** (many photos, read one after another into the history) and
+  **definições** (reading options, the model, your data, the API).
+- Speed: the purchased items are read at the same time as the fields, on
+  llama-server's second slot, and categorised once the company is known. The
+  company is re-read only when it came back empty or looks like an address
+  (`TALAO_COMPANY_REREAD=aggressive` also re-reads names outside the training
+  lexicon: a little more accurate, about 4.5 s slower on most receipts). A
+  14-item receipt takes about 12 s instead of 20 s.
 
 The models were trained in the `sm-fine-tuning` repository, which holds the
 training data, the evaluations and the model history.
@@ -23,20 +35,26 @@ training data, the evaluations and the model history.
 
 | Path | Contents |
 |---|---|
-| `app/server.py` | The web server (Python standard library) and the reading pipeline |
-| `app/static/` | The page: `index.html`, `app.css`, `app.js`, logo and icons |
+| `app/server.py` | The web server: FastAPI on uvicorn (the page, its `/api` calls, the `/v1` API) |
+| `app/engine.py` | The reading: orientation, fields and items on llama-server, model switching |
+| `app/api_v1.py` | The public API's request parsing, response models (Pydantic) and error codes |
+| `web/` | The page: React + TypeScript (Vite). `src/components/read/` is the reading view, `src/context/` the state shared by views (settings, model server, archive), `src/lib/` API calls, sounds, images, exports; `npm run build` writes `web/dist`, which FastAPI serves |
+| `site/` | The same views online (Next.js for Vercel), with accounts and a Postgres history per account; the model stays on this computer, reached through a tunnel. See `site/README.md` |
+| `clients/python/` | A one-file Python client for the API |
 | `src/` | Inference modules from `sm-fine-tuning` (prompt, re-reads, items, orientation) |
 | `config/` | Company names, aliases and the tax ID registry used by the re-reads |
-| `scripts/` | `start.ps1`, `start_llama_server.ps1`, `link_models.ps1` |
+| `scripts/` | `start.ps1`, `dev.ps1` (the app and the page's dev server), `tunnel.ps1` (connects the model to `site/`), `start_llama_server.ps1`, `link_models.ps1` |
 | `tests/` | Unit tests (`python -m unittest discover -s tests`) |
 | `design/` | The logo's source image |
 | `models/` | Models and llama.cpp; not committed |
+| `app/store.py` | The history: every reading and its photo, in SQLite (`data/talao.db`; `TALAO_DATA` moves it); not committed |
 
 ## Setup (Windows PowerShell)
 
 ```powershell
 uv venv .venv --python 3.12
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+cd web; npm install; npm run build; cd ..        # the page (Node.js 18+); start.ps1 does this if it is missing
 ```
 
 ## Models
@@ -74,11 +92,34 @@ The orientation classifier can also be downloaded on its own (Apache-2.0):
 .\scripts\start.ps1                           # http://127.0.0.1:8790
 ```
 
+After changing the page, `.\scripts\start.ps1 -Build` builds it again. To
+work on it with instant reloads, `.\scripts\dev.ps1` starts the app (in its own
+window, if it is not running) and the page's dev server: http://localhost:5173
+serves the page from the sources and forwards `/api` and `/v1` to the app on port 8790.
+
+To use talão from anywhere, with accounts, deploy `site/` (see `site/README.md`)
+and run `.\scripts	unnel.ps1` here. It serves only the API (`--api-only`, with a
+key) through a Cloudflare tunnel, and tells the site where it is.
+
 If no model is being served, choose one in the page's model menu: the app
 starts llama-server in its own window (port 8089; about 10 s). To start it by
 hand: `.\scripts\start_llama_server.ps1` (V21 by default).
 `.\scripts\start.ps1 -HostName 0.0.0.0` opens the app to a phone on the same
 network; only the computer running it can switch models.
+
+## API
+
+Other apps can use the same reading through a versioned HTTP API:
+`POST /v1/extract` with a photo returns the fields, numbers, checks and items as
+JSON. Interactive docs are at `/docs`, and the OpenAPI description at
+`/v1/openapi.json`. There is a one-file Python client in
+`clients/python/talao_client.py`. [docs/API.md](docs/API.md) covers the request
+formats, the response, error codes, the API key and CORS, with examples in
+curl, Python, JavaScript and C#.
+
+```powershell
+curl.exe -F "image=@fatura.jpg" http://127.0.0.1:8790/v1/extract
+```
 
 | Model | Notes |
 |---|---|

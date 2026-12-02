@@ -1,426 +1,367 @@
-"""talão: a small local web app that reads an invoice photo with the served GGUF model.
+"""talão: the web app and its API, served by FastAPI (uvicorn).
 
-It runs the benchmarked V21 configuration (prompt v3, receipt focus, single-pass
-VAT, the tax ID and aggressive company re-reads) against the local
-llama-server, plus the purchased items with a category each. Only the Python
-standard library serves the page.
+    .\\scripts\\start.ps1          # http://127.0.0.1:8790 (the page), /v1 (the API), /docs
 
-    .\\scripts\\start.ps1          # http://127.0.0.1:8790
+Routes:
+    /                 the page: the React app built into web/dist (any other path too,
+                      so the app's own routes work on reload)
+    /api/...          the page's own calls (not part of the API; may change):
+                      reading, the model, the history (store.py) and spending
+    /v1/...           the public API (app/api_v1.py; docs/API.md)
+    /docs             interactive API docs, /v1/openapi.json the schema
 
-Models live in models/ (see README.md), or wherever TALAO_MODELS points.
-
-Results are not stored on disk; the page keeps a short archive in the browser.
+The reading itself is in engine.py; nothing here touches the model. Results are
+not stored on disk; the page keeps a short archive in the browser.
 """
 from __future__ import annotations
 
 import argparse
-import copy
-import io
 import ipaddress
 import json
-import mimetypes
-import queue
-import subprocess
+import logging
+import os
+import socket
 import sys
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import os
+APP_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP_DIR))
 
-ROOT = Path(__file__).resolve().parents[1]
-STATIC = Path(__file__).resolve().parent / "static"
-MODELS_DIR = Path(os.environ.get("TALAO_MODELS", ROOT / "models")).resolve()
-# The processor files are local; never reach for the Hugging Face Hub.
-os.environ.setdefault("HF_HOME", str(MODELS_DIR / "hf_home"))
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-sys.path.insert(0, str(ROOT / "src"))
+import uvicorn  # noqa: E402
+from fastapi import Depends, FastAPI, Request  # noqa: E402
+from fastapi.concurrency import run_in_threadpool  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
-from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: E402
+import api_v1  # noqa: E402
+from engine import DEFAULT_SERVER_URL, MAX_UPLOAD_BYTES, ApiError, Engine  # noqa: E402
+from store import Store, StoreError  # noqa: E402
 
-from llama_server_client import (  # noqa: E402
-    DEFAULT_SERVER_URL,
-    llama_server_available,
-    llama_server_model_file,
-)
-
-BASE_MODEL = "Qwen/Qwen3-VL-4B-Instruct"
-MAX_PIXELS = 1003520
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-# Below this, a landscape photo's turn is chosen by the invoice model instead.
-CLASSIFIER_CONFIDENCE = 0.9
-_TURNS = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
-
-
-def turn_ccw(image: Image.Image, degrees: int) -> Image.Image:
-    return image.transpose(_TURNS[degrees]) if degrees else image
+WEB_DIST = APP_DIR.parent / "web" / "dist"  # `npm run build` in web/
+BUILD_MISSING = """<!doctype html><meta charset="utf-8"><title>talão</title>
+<body style="font:16px system-ui;margin:3rem;max-width:40rem">
+<h1>The page has not been built yet</h1>
+<p>In <code>web/</code> run <code>npm install</code> and <code>npm run build</code>
+(<code>scripts/start.ps1</code> does this when Node is installed). The API works already:
+<a href="/docs">/docs</a>.</p></body>"""
+# Multipart and base64 add a little to the image's own size.
+MAX_V1_BODY = MAX_UPLOAD_BYTES + 1024 * 1024 + MAX_UPLOAD_BYTES // 3
 
 
-FIELDS = ("company", "nif_seller", "nif_buyer", "invoice_number", "date", "total", "iva_amount", "address")
-
-# Fine-tuned Qwen3-VL-4B models, in models/<id>/: <id>-q6_k.gguf and
-# <id>-mmproj-f16.gguf for llama-server, and processor/ (the adapter's config,
-# tokenizer and image processor) for the prompt and the image size.
-MODELS = [
-    {"id": "v21", "name": "V21", "note": "em produção · o mais fiável nos campos"},
-    {"id": "v23b2", "name": "V23b2", "note": "lê melhor os artigos · às vezes calcula IVA não impresso"},
-    {"id": "v23b", "name": "V23b", "note": "melhor no holdout · artigos mais fracos"},
-    {"id": "v23a", "name": "V23a", "note": "experiência · treinado do modelo base"},
-    {"id": "v22", "name": "V22", "note": "experiência · séries de fatura corrigidas"},
-]
-for _model in MODELS:
-    _folder = MODELS_DIR / _model["id"]
-    _model["adapter_path"] = _folder / "processor"
-    _model["gguf_path"] = _folder / f"{_model['id']}-q6_k.gguf"
-    _model["mmproj_path"] = _folder / f"{_model['id']}-mmproj-f16.gguf"
+# -- request checks (FastAPI dependencies) --------------------------------------------
+def is_local(request: Request) -> bool:
+    try:
+        return ipaddress.ip_address(request.client.host if request.client else "").is_loopback
+    except ValueError:
+        return request.client is not None and request.client.host == "testclient"
 
 
-def model_available(model: dict[str, Any]) -> bool:
-    return all(
-        path.is_file()
-        for path in (model["adapter_path"] / "adapter_config.json", model["gguf_path"], model["mmproj_path"])
+def same_origin(request: Request) -> None:
+    """The page's /api calls come from its own origin; another site's page must
+    not drive this app (switch models, read invoices) from a browser."""
+
+    origin = request.headers.get("origin")
+    if origin and origin.split("://", 1)[-1].rstrip("/") != (request.headers.get("host") or ""):
+        raise ApiError(403, "Pedido de outro site recusado.", "forbidden")
+
+
+def require_api_key(request: Request) -> None:
+    if not api_v1.authorized(request.headers):
+        raise api_v1.RequestError("unauthorized")
+
+
+async def read_body(request: Request, limit: int, error: Exception) -> bytes:
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise error
+    body = await request.body()
+    if len(body) > limit:
+        raise error
+    return body
+
+
+# -- the app ----------------------------------------------------------------------------
+API_ONLY_PATHS = ("/v1/", "/docs")
+
+
+def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None, api_only: bool = False) -> FastAPI:
+    """The FastAPI app around an engine (Engine, or a stand-in in the tests) and the history.
+
+    api_only serves the public API (/v1, /docs) and nothing else: no page, no history,
+    no model switching. That is what a tunnel exposes to the site (site/,
+    scripts/tunnel.ps1); it needs TALAO_API_KEY."""
+    history = None if api_only else (store or Store())
+
+    app = FastAPI(
+        title="talão API",
+        version=api_v1.API_VERSION,
+        description="Reads Portuguese invoices and receipts from a photo, on this computer. Send an image; "
+                    "get the seller, tax IDs, date, number, total, VAT and the purchased items with a "
+                    "category each. See docs/API.md.",
+        docs_url="/docs",
+        redoc_url=None,
+        openapi_url="/v1/openapi.json",
     )
+    origins = [origin.strip().rstrip("/") for origin in os.environ.get("TALAO_CORS_ORIGINS", "").split(",")
+               if origin.strip()]
+    if origins:
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "OPTIONS"],
+                           allow_headers=["Content-Type", "Authorization", "X-API-Key"], max_age=600)
 
+    if api_only:
+        @app.middleware("http")
+        async def only_the_api(request: Request, call_next):
+            if not request.url.path.startswith(API_ONLY_PATHS):
+                return JSONResponse({"error": {"code": "not_found", "message": "Only the API (/v1) is served here."}},
+                                    status_code=404)
+            return await call_next(request)
 
-def model_by_file(file_name: str | None) -> dict[str, Any] | None:
-    return next((model for model in MODELS if model["gguf_path"].name == file_name), None)
+    @app.middleware("http")
+    async def no_store(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(("/api/", "/v1/")):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
+    # Errors: /v1 answers {"error": {"code", "message"}}; the page gets its Portuguese text.
+    def v1_error(error: api_v1.RequestError) -> JSONResponse:
+        return JSONResponse(error.body(), status_code=int(error.status))
 
-class Engine:
-    """Holds the processor for the served model and coordinates model switches."""
+    @app.exception_handler(api_v1.RequestError)
+    async def request_error(request: Request, error: api_v1.RequestError) -> JSONResponse:
+        return v1_error(error)
 
-    def __init__(self, server_url: str):
-        self.server_url = server_url
-        self._lock = threading.Lock()
-        self._active = 0
-        self._switching: str | None = None
-        self._runtime_key: str | None = None
-        self._model: Any = None
-        self._processors: queue.SimpleQueue | None = None
-        self._orientation: Any = None  # the classifier, False when unavailable
+    @app.exception_handler(ApiError)
+    async def engine_error(request: Request, error: ApiError) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            return v1_error(api_v1.RequestError(error.code if error.code in api_v1.ERRORS else "internal"))
+        return JSONResponse({"error": error.message}, status_code=int(error.status))
 
-    # -- status ---------------------------------------------------------------
-    def status(self) -> dict[str, Any]:
-        running = llama_server_available(self.server_url)
-        served = model_by_file(llama_server_model_file(self.server_url)) if running else None
-        return {
-            "server_running": running,
-            "served": served["id"] if served else None,
-            "switching": self._switching,
-            "busy": self._active > 0,
-            "models": [
-                {"id": m["id"], "name": m["name"], "note": m["note"], "available": model_available(m)}
-                for m in MODELS
-            ],
-        }
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            return v1_error(api_v1.RequestError("bad_request"))
+        return JSONResponse({"error": "Pedido inválido."}, status_code=400)
 
-    # -- extraction -------------------------------------------------------------
-    def _runtime(self, model: dict[str, Any]) -> tuple[Any, queue.SimpleQueue]:
-        from predict_qwen3_vl import load_runtime
+    @app.exception_handler(ValueError)  # also JSONDecodeError: an unreadable body or option
+    async def bad_request(request: Request, error: ValueError) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            return v1_error(api_v1.RequestError("bad_request"))
+        return JSONResponse({"error": "Pedido inválido."}, status_code=400)
 
-        with self._lock:
-            if self._runtime_key != model["id"]:
-                llama_model, processor = load_runtime(
-                    adapter=model["adapter_path"], base_model=BASE_MODEL,
-                    cache_dir=MODELS_DIR / "hf_cache", min_pixels=50176,
-                    max_pixels=MAX_PIXELS, precision="4bit", backend="llama-server",
-                    server_url=self.server_url,
-                )
-                # One processor per server slot: predictions change its resolution.
-                processors: queue.SimpleQueue = queue.SimpleQueue()
-                processors.put(processor)
-                for _ in range(max(1, getattr(llama_model, "slots", 1)) - 1):
-                    processors.put(copy.deepcopy(processor))
-                self._model, self._processors, self._runtime_key = llama_model, processors, model["id"]
-            return self._model, self._processors
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
+        # Starlette also logs the traceback (uvicorn's error log) after this answer.
+        if request.url.path.startswith("/v1/"):
+            return v1_error(api_v1.RequestError("internal"))
+        return JSONResponse({"error": f"Erro ao ler a fatura: {error}"}, status_code=500)
 
-    def _classifier(self) -> Any:
-        """PaddleOCR's orientation classifier, or None when it is not installed."""
-        if self._orientation is None:
-            try:
-                from invoice_doc_orientation import DocOrientationClassifier
+    # -- the page's own routes ---------------------------------------------------------
+    @app.get("/api/status", include_in_schema=False)
+    def page_status(request: Request) -> dict[str, Any]:
+        return {**engine.status(), "can_switch": is_local(request)}
 
-                self._orientation = DocOrientationClassifier()
-            except (ImportError, FileNotFoundError) as error:
-                print(f"orientation classifier unavailable, using the model: {error}", file=sys.stderr)
-                self._orientation = False
-        return self._orientation or None
+    @app.post("/api/extract", include_in_schema=False, dependencies=[Depends(same_origin)])
+    async def page_extract(request: Request, items: str = "1") -> dict[str, Any]:
+        body = await read_body(request, MAX_UPLOAD_BYTES,
+                               ApiError(413, "A imagem tem mais de 25 MB.", "too_large"))
+        if not body:
+            raise ApiError(400, "Não recebi nenhuma imagem.", "no_image")
+        return await run_in_threadpool(engine.extract, body, items != "0")
 
-    def _orient(self, llama_model: Any, processors: queue.SimpleQueue,
-                image: Image.Image) -> tuple[int, Image.Image, dict[str, Any]]:
-        """Turn the photo upright: EXIF, then the classifier, then the model if needed.
+    @app.post("/api/model", include_in_schema=False, dependencies=[Depends(same_origin)])
+    async def page_switch_model(request: Request) -> dict[str, Any]:
+        if not is_local(request):
+            raise ApiError(403, "Só este computador pode trocar de modelo.", "forbidden")
+        if not (request.headers.get("content-type") or "").startswith("application/json"):
+            raise ApiError(400, "Pedido inválido.", "bad_request")
+        payload = await request.json()
+        model_id = str(payload.get("id", "")) if isinstance(payload, dict) else ""
+        return await run_in_threadpool(engine.switch, model_id)
 
-        scripts/evaluate_orientation_classifier.py: on the manual photos the
-        classifier found every landscape turn, and never turned an upright
-        photo. Below CLASSIFIER_CONFIDENCE (about 7% of turned photos, where
-        its only two synthetic errors were) a landscape photo falls back to the
-        model: the main reading of both turns, at once on the two server slots,
-        keeping the more plausible one, as predict_with_orientation does.
-        """
-        from invoice_orientation import plausibility_score
-        from predict_qwen3_vl import predict_invoice_image
+    # -- the history (the page's own; same-origin writes) --------------------------------
+    def filters(q: str = "", category: str = "", date_from: str = "", date_to: str = "") -> dict[str, str]:
+        return {"q": q, "category": category, "date_from": date_from, "date_to": date_to}
 
-        taken = ImageOps.exif_transpose(image).convert("RGB")
-        landscape = taken.width > taken.height
-        classifier = self._classifier()
-        answer = classifier.upright_turn(taken) if classifier else None
-        if answer and (not landscape or answer["confidence"] >= CLASSIFIER_CONFIDENCE):
-            rotation = answer["rotation_ccw"]
-            return rotation, turn_ccw(taken, rotation), {
-                "rotation_ccw": rotation, "method": "classifier" if rotation or landscape else "none",
-                "confidence": round(answer["confidence"], 3)}
-        if not landscape:
-            return 0, taken, {"rotation_ccw": 0, "method": "none"}
+    @app.get("/api/readings", include_in_schema=False)
+    def list_readings(q: str = "", category: str = "", date_from: str = "", date_to: str = "",
+                      sort: str = "date", order: str = "desc", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        return history.search(q, category, date_from, date_to, sort, order, limit, offset)
 
-        def probe(rotation: int) -> tuple[int, int]:
-            processor = processors.get()
-            try:
-                result = predict_invoice_image(
-                    llama_model, processor, turn_ccw(taken, rotation), max_new_tokens=256,
-                    total_fallback=False, iva_fallback=False, iva_single_pass=False, nif_fallback=False,
-                    seller_header_fallback=False, invoice_fallback=False, company_fallback=False,
-                    postprocess=False, prompt_version="v3", image_focus="receipt", hybrid_profile="manual",
-                    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
-                )
-            finally:
-                processors.put(processor)
-            return rotation, plausibility_score(result.get("prediction") or {})
+    @app.get("/api/readings/export.csv", include_in_schema=False)
+    def export_csv(items: int = 0, q: str = "", category: str = "", date_from: str = "", date_to: str = "") -> Response:
+        readings = history.all(**filters(q, category, date_from, date_to), sort="date", order="asc")
+        name = "talao-artigos.csv" if items else "talao-faturas.csv"
+        return Response(Store.to_csv(readings, with_items=bool(items)), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            scores = list(pool.map(probe, (90, 270)))
-        rotation = max(scores, key=lambda item: item[1])[0]  # ties keep 90, as before
-        return rotation, turn_ccw(taken, rotation), {
-            "rotation_ccw": rotation, "method": "model",
-            "classifier_confidence": round(answer["confidence"], 3) if answer else None,
-            "plausibility": {str(r): score for r, score in scores}}
+    @app.get("/api/readings/export.json", include_in_schema=False)
+    def export_json() -> Response:
+        readings = history.all(sort="read_at", order="asc")
+        body = json.dumps({"exported_at": readings and readings[-1]["when"], "readings": readings},
+                          ensure_ascii=False, indent=2)
+        return Response(body, media_type="application/json; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="talao-historico.json"'})
 
-    def extract(self, data: bytes, with_items: bool) -> dict[str, Any]:
-        from invoice_nif_fallback import normalize_nif
-        from invoice_preprocessing import prepare_invoice_image
-        from predict_qwen3_vl import extract_items, predict_invoice_image
+    @app.get("/api/readings/{reading_id}", include_in_schema=False)
+    def get_reading(reading_id: str) -> dict[str, Any]:
+        reading = history.get(reading_id)
+        if not reading:
+            raise ApiError(404, "Essa fatura não está no histórico.", "not_found")
+        return reading
 
-        with self._lock:
-            if self._switching:
-                raise ApiError(HTTPStatus.CONFLICT, f"A trocar para {self._switching}; tenta daqui a pouco.")
-            self._active += 1
+    @app.get("/api/readings/{reading_id}/photo", include_in_schema=False)
+    def get_photo(reading_id: str) -> Response:
+        photo = history.photo(reading_id)
+        if photo is None:
+            raise ApiError(404, "Essa fatura não tem foto guardada.", "not_found")
+        return Response(photo, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.post("/api/readings", include_in_schema=False, dependencies=[Depends(same_origin)])
+    async def save_reading(request: Request) -> dict[str, Any]:
+        await read_body(request, 20 * 1024 * 1024, ApiError(413, "A fatura é demasiado grande para guardar.", "too_large"))
         try:
-            if not llama_server_available(self.server_url):
-                raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "O servidor do modelo não está a correr.")
-            model = model_by_file(llama_server_model_file(self.server_url))
-            if model is None or not model_available(model):
-                raise ApiError(HTTPStatus.CONFLICT, "O servidor tem um modelo que esta app não conhece.")
-            try:
-                with Image.open(io.BytesIO(data)) as handle:
-                    handle.load()
-                    image = handle.copy()
-            except (UnidentifiedImageError, OSError) as error:
-                raise ApiError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Não consegui abrir esta imagem (usa JPG, PNG ou WebP).") from error
-            llama_model, processors = self._runtime(model)
-            started = time.perf_counter()
-            rotation, upright, orientation = self._orient(llama_model, processors, image)
-            orientation_seconds = time.perf_counter() - started
-            processor = processors.get()
-            try:
-                # The benchmarked configuration (scripts/evaluate_qwen_v21.ps1), once,
-                # on the chosen orientation.
-                result = predict_invoice_image(
-                    llama_model, processor, upright,
-                    max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
-                    nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
-                    invoice_fallback=False, company_fallback=True, company_fallback_policy="aggressive",
-                    fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
-                    hybrid_profile="manual", iva_fallback_policy="invalid",
-                    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
-                )
-                fields_seconds = time.perf_counter() - started
-                items = None
-                if with_items:
-                    items = extract_items(
-                        llama_model, processor, prepare_invoice_image(upright, "receipt")[0],
-                        total=result["prediction"].get("total", ""),
-                        company=result["prediction"].get("company", ""),
-                        max_pixels=MAX_PIXELS,
-                    )
-            finally:
-                processors.put(processor)
-            prediction = {field: str(result["prediction"].get(field) or "") for field in FIELDS}
-            return {
-                "model": {"id": model["id"], "name": model["name"]},
-                "fields": prediction,
-                "nif_valid": {
-                    role: (bool(normalize_nif(prediction[role])) if prediction[role] else None)
-                    for role in ("nif_seller", "nif_buyer")
-                },
-                "items": None if items is None else [
-                    {key: str(item.get(key) or "") for key in ("description", "quantity", "amount", "category", "section")}
-                    for item in items["items"]
-                ],
-                "items_check": None if items is None else items["total_check"],
-                "receipt_category": None if items is None else items["receipt_category"].get("category", ""),
-                "rotation": rotation,
-                "orientation": orientation,
-                "seconds": {"orientation": round(orientation_seconds, 1), "fields": round(fields_seconds, 1),
-                            "total": round(time.perf_counter() - started, 1)},
-            }
-        finally:
-            with self._lock:
-                self._active -= 1
+            return await run_in_threadpool(history.save, await request.json())
+        except StoreError as error:
+            raise ApiError(400, str(error), "bad_request") from error
 
-    # -- model switch ------------------------------------------------------------
-    def switch(self, model_id: str) -> dict[str, Any]:
-        self._switch(model_id)
-        return self.status()
+    @app.delete("/api/readings/{reading_id}", include_in_schema=False, dependencies=[Depends(same_origin)])
+    def delete_reading(reading_id: str) -> dict[str, Any]:
+        if not history.delete(reading_id):
+            raise ApiError(404, "Essa fatura não está no histórico.", "not_found")
+        return {"deleted": 1}
 
-    def _switch(self, model_id: str) -> None:
-        model = next((m for m in MODELS if m["id"] == model_id), None)
-        if model is None or not model_available(model):
-            raise ApiError(HTTPStatus.NOT_FOUND, "Esse modelo não está disponível neste computador.")
-        with self._lock:
-            if self._switching:
-                raise ApiError(HTTPStatus.CONFLICT, f"Já estou a trocar para {self._switching}.")
-            if self._active:
-                raise ApiError(HTTPStatus.CONFLICT, "Espera que a leitura em curso acabe.")
-            self._switching = model["name"]
-            self._runtime_key = self._model = self._processors = None
-        try:
-            if model_by_file(llama_server_model_file(self.server_url)) is model:
-                return
-            # Close any llama-server (it holds the GPU), then start the chosen one
-            # in its own window, as scripts/start_llama_server.ps1 is used by hand.
-            subprocess.run(["taskkill", "/IM", "llama-server.exe", "/F"], capture_output=True, check=False)
-            deadline = time.time() + 15
-            while llama_server_available(self.server_url) and time.time() < deadline:
-                time.sleep(0.5)
-            command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                       str(ROOT / "scripts" / "start_llama_server.ps1"),
-                       "-Model", str(model["gguf_path"]), "-Mmproj", str(model["mmproj_path"]),
-                       "-LlamaCpp", str(MODELS_DIR / "llama_cpp")]
-            # Its own window and process group, so llama-server keeps running when
-            # this app stops; leave the parent's job object when that is allowed.
-            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            try:
-                subprocess.Popen(command, cwd=ROOT,
-                                 creationflags=flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
-            except OSError:
-                subprocess.Popen(command, cwd=ROOT, creationflags=flags)
-            deadline = time.time() + 240
-            while time.time() < deadline:
-                if (llama_server_available(self.server_url)
-                        and llama_server_model_file(self.server_url) == model["gguf_path"].name):
-                    return
-                time.sleep(1)
-            raise ApiError(HTTPStatus.GATEWAY_TIMEOUT, "O servidor do modelo não arrancou; vê a janela do llama-server.")
-        finally:
-            with self._lock:
-                self._switching = None
+    @app.delete("/api/readings", include_in_schema=False, dependencies=[Depends(same_origin)])
+    def delete_all_readings(confirm: int = 0) -> dict[str, Any]:
+        if confirm != 1:
+            raise ApiError(400, "Para apagar tudo, confirma (confirm=1).", "bad_request")
+        return {"deleted": history.delete_all()}
+
+    @app.get("/api/stats", include_in_schema=False)
+    def stats(date_from: str = "", date_to: str = "") -> dict[str, Any]:
+        return history.stats(date_from, date_to)
+
+    @app.get("/api/storage", include_in_schema=False)
+    def storage() -> dict[str, Any]:
+        size = history.path.stat().st_size if history.path.exists() else 0
+        return {"path": str(history.path), "bytes": size, "readings": history.search(limit=1)["total"]}
+
+    # -- the public API ------------------------------------------------------------------
+    @app.get("/v1/health", response_model=api_v1.Health, tags=["v1"],
+             summary="Is the app up, and is a model being served?")
+    def health() -> dict[str, Any]:
+        status = engine.status()
+        return {"status": "ok", "api_version": api_v1.API_VERSION,
+                "model_server": "up" if status["server_running"] else "down",
+                "served_model": status["served"], "switching": bool(status["switching"]),
+                "api_key_required": bool(api_v1.api_key())}
+
+    @app.get("/v1/models", response_model=api_v1.Models, tags=["v1"], dependencies=[Depends(require_api_key)],
+             summary="The models on this computer, and the one being served",
+             responses=api_v1.error_responses("unauthorized"))
+    def models() -> dict[str, Any]:
+        status = engine.status()
+        return {"served": status["served"],
+                "models": [{**model, "served": model["id"] == status["served"]} for model in status["models"]]}
+
+    @app.post("/v1/extract", response_model=api_v1.Invoice, tags=["v1"], dependencies=[Depends(require_api_key)],
+              summary="Read an invoice",
+              description="Send the image as raw bytes, as a multipart field named `image`, or as JSON "
+                          "`{\"image_base64\": ...}`. A reading takes 5-25 s; set client timeouts to minutes.",
+              openapi_extra=api_v1.EXTRACT_OPENAPI,
+              responses=api_v1.error_responses("no_image", "bad_request", "unauthorized", "too_large",
+                                               "unsupported_image", "unknown_model", "model_server_down",
+                                               "switching_model", "internal"))
+    async def extract(request: Request) -> dict[str, Any]:
+        body = await read_body(request, MAX_V1_BODY, api_v1.RequestError("too_large"))
+        path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        image, options = api_v1.parse_extract_request(path, request.headers, body)
+        if len(image) > MAX_UPLOAD_BYTES:
+            raise api_v1.RequestError("too_large")
+        result = await run_in_threadpool(engine.extract, image, options["items"])
+        return api_v1.public_result(result)
+
+    @app.api_route("/v1/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
+    def v1_not_found(rest: str) -> None:
+        raise api_v1.RequestError("not_found")
+
+    # -- the page itself (last, so the routes above win) ----------------------------------
+    # Hashed bundles never change, so they are cached; everything else that is not
+    # a file (/, /historico, ...) gets index.html and the React router takes over.
+    web = web_dir.resolve()
+    if (web / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def page(path: str):
+        if path.startswith("api/"):
+            raise ApiError(404, "Pedido desconhecido.", "not_found")
+        target = (web / path).resolve()
+        if path and web in target.parents and target.is_file():
+            return FileResponse(target)
+        index = web / "index.html"
+        if index.is_file():
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(BUILD_MISSING, status_code=503)
+    return app
 
 
-class ApiError(Exception):
-    def __init__(self, status: HTTPStatus, message: str):
-        super().__init__(message)
-        self.status = status
-        self.message = message
+app = create_app(Engine(os.environ.get("TALAO_LLAMA_SERVER_URL", DEFAULT_SERVER_URL)))
 
 
-def make_handler(engine: Engine):
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "talao/1"
+class _QuietPolling(logging.Filter):
+    """Leave the page's status polling (every 6 s) out of the access log."""
 
-        def log_message(self, format: str, *args: Any) -> None:  # quieter console
-            if not self.path.startswith("/api/status"):
-                sys.stderr.write(f"{time.strftime('%H:%M:%S')} {format % args}\n")
-
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _json(self, status: int, payload: Any) -> None:
-            self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
-
-        def _local_client(self) -> bool:
-            try:
-                return ipaddress.ip_address(self.client_address[0]).is_loopback
-            except ValueError:
-                return False
-
-        def do_GET(self) -> None:  # noqa: N802
-            path = self.path.split("?", 1)[0]
-            if path == "/api/status":
-                return self._json(HTTPStatus.OK, {**engine.status(), "can_switch": self._local_client()})
-            relative = "index.html" if path in ("", "/") else path.lstrip("/")
-            target = (STATIC / relative).resolve()
-            if STATIC not in target.parents or not target.is_file():
-                return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
-            content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            if content_type.startswith("text/") or content_type.endswith("javascript"):
-                content_type += "; charset=utf-8"
-            self._send(HTTPStatus.OK, target.read_bytes(), content_type)
-
-        def do_POST(self) -> None:  # noqa: N802
-            path, _, query = self.path.partition("?")
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-                if length > MAX_UPLOAD_BYTES:
-                    raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "A imagem tem mais de 25 MB.")
-                body = self.rfile.read(length) if length else b""
-                if path == "/api/extract":
-                    if not body:
-                        raise ApiError(HTTPStatus.BAD_REQUEST, "Não recebi nenhuma imagem.")
-                    return self._json(HTTPStatus.OK, engine.extract(body, with_items="items=0" not in query))
-                if path == "/api/model":
-                    if not self._local_client():
-                        raise ApiError(HTTPStatus.FORBIDDEN, "Só este computador pode trocar de modelo.")
-                    model_id = json.loads(body or b"{}").get("id", "")
-                    return self._json(HTTPStatus.OK, engine.switch(str(model_id)))
-                raise ApiError(HTTPStatus.NOT_FOUND, "Pedido desconhecido.")
-            except ApiError as error:
-                self._json(error.status, {"error": error.message})
-            except (ValueError, json.JSONDecodeError):
-                self._json(HTTPStatus.BAD_REQUEST, {"error": "Pedido inválido."})
-            except Exception as error:  # report, keep serving
-                sys.stderr.write(f"error: {error!r}\n")
-                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Erro ao ler a fatura: {error}"})
-
-    return Handler
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return "/api/status" not in message and "/v1/health" not in message
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1",
-                        help="0.0.0.0 opens it to the local network (e.g. a phone); only this computer can switch models.")
+                        help="0.0.0.0 opens it to the local network; only this computer can switch models.")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--llama-server-url", default=DEFAULT_SERVER_URL)
+    parser.add_argument("--api-only", action="store_true",
+                        help="Serve only the API (/v1), for a tunnel to the site; needs TALAO_API_KEY.")
     args = parser.parse_args()
-    mimetypes.add_type("text/javascript", ".js")
-    mimetypes.add_type("image/svg+xml", ".svg")
-    engine = Engine(args.llama_server_url)
-    class Server(ThreadingHTTPServer):
-        # On Windows SO_REUSEADDR lets a second server bind a port that is in
-        # use, and the first one keeps getting the requests; fail instead.
-        allow_reuse_address = sys.platform != "win32"
-        daemon_threads = True
+    if args.api_only:
+        if not api_v1.api_key():
+            raise SystemExit("--api-only needs a key: set TALAO_API_KEY.")
+        served = create_app(Engine(args.llama_server_url), api_only=True)
+    else:
+        served = app if args.llama_server_url == DEFAULT_SERVER_URL else create_app(Engine(args.llama_server_url))
 
+    # Bind the socket here: on Windows SO_REUSEADDR (which uvicorn sets) lets a
+    # second server take a port in use while the first keeps the requests.
+    family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    if sys.platform != "win32":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        server = Server((args.host, args.port), make_handler(engine))
+        sock.bind((args.host, args.port))
     except OSError as error:
+        sock.close()
         raise SystemExit(f"Port {args.port} is already in use ({error}). Close the other app, "
                          f"or start this one with -Port <another port>.")
+    sock.listen(128)
+    sock.set_inheritable(True)
+
+    logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
-    print(f"talão at http://{shown}:{args.port}  (llama-server: {args.llama_server_url})", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    if args.api_only:
+        print(f"talão API only at http://{shown}:{args.port}/v1 (key required; llama-server: {args.llama_server_url})",
+              flush=True)
+    else:
+        print(f"talão at http://{shown}:{args.port}  (API docs: http://{shown}:{args.port}/docs;"
+              f" llama-server: {args.llama_server_url})", flush=True)
+    server = uvicorn.Server(uvicorn.Config(served, log_level="info", access_log=True))
+    server.run(sockets=[sock])
 
 
 if __name__ == "__main__":

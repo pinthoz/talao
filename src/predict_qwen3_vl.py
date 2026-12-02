@@ -81,6 +81,7 @@ from invoice_postprocessing import (
 from invoice_preprocessing import prepare_invoice_image
 from invoice_items import (
     FALLBACK_CATEGORY,
+    apply_food_service,
     category_messages,
     items_messages,
     items_total_check,
@@ -410,29 +411,10 @@ def extract_items(
     raw_categories = ""
     categories_ok = None
     if categorize and items:
-        started = time.perf_counter()
-        category_prompt = processor.apply_chat_template(
-            category_messages(
-                [item["description"] for item in items],
-                company,
-                [item.get("section", "") for item in items],
-            ),
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        raw_categories = generate_text_only(
-            model, processor, category_prompt, max_new_tokens=16 * len(items) + 32
-        )
-        categories = parse_category_output(raw_categories, len(items))
-        categories_ok = categories is not None
-        for item, category in zip(items, categories or [FALLBACK_CATEGORY] * len(items)):
-            # Item words ("gato", "diesel") first, then the printed section, then the model.
-            item["category"] = (
-                keyword_category(item["description"])
-                or section_category(item.get("section", ""))
-                or category
-            )
-        timings["category_seconds"] = time.perf_counter() - started
+        categorized = categorize_items(model, processor, items, company=company)
+        raw_categories = categorized["raw_categories"]
+        categories_ok = categorized["categories_parsed"]
+        timings["category_seconds"] = categorized["category_seconds"]
     return {
         "items": items,
         "total_check": items_total_check(items, total),
@@ -442,6 +424,42 @@ def extract_items(
         "raw_categories": raw_categories,
         "timings": timings,
     }
+
+
+def categorize_items(model: Any, processor: Any, items: list[dict[str, Any]], *, company: str = "") -> dict[str, Any]:
+    """Give each read item a category in place (a short text-only pass).
+
+    Separate from reading the items, so the lines can be read while the eight
+    fields are being read, and categorised once the company is known.
+    """
+
+    started = time.perf_counter()
+    if not items:
+        return {"raw_categories": "", "categories_parsed": None, "category_seconds": 0.0}
+    category_prompt = processor.apply_chat_template(
+        category_messages(
+            [item["description"] for item in items],
+            company,
+            [item.get("section", "") for item in items],
+        ),
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    raw_categories = generate_text_only(
+        model, processor, category_prompt, max_new_tokens=16 * len(items) + 32
+    )
+    categories = parse_category_output(raw_categories, len(items))
+    for item, category in zip(items, categories or [FALLBACK_CATEGORY] * len(items)):
+        # Item words ("gato", "diesel") first, then the printed section, then the model.
+        item["category"] = (
+            keyword_category(item["description"])
+            or section_category(item.get("section", ""))
+            or category
+        )
+    # Then the place: in a restaurant, café or bar, food and drink are "restauração".
+    food_service = apply_food_service(items, company)
+    return {"raw_categories": raw_categories, "categories_parsed": categories is not None,
+            "food_service": food_service, "category_seconds": time.perf_counter() - started}
 
 
 def load_completed_prediction_ids(path: Path) -> set[str]:

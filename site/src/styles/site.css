@@ -1,0 +1,24 @@
+/* Only on the site: the sign-in page and the account button. */
+.auth {
+  min-height: 100vh; display: grid; place-items: center; padding: 32px 16px;
+}
+.auth-card {
+  width: min(380px, 100%); padding: 28px 24px 22px; background: var(--slip); box-shadow: var(--shadow);
+  display: grid; gap: 14px; justify-items: start;
+}
+.auth-mark { display: flex; align-items: center; gap: 10px; }
+.auth-mark .mark-word { font: 400 34px/1 var(--serif); }
+.auth-mark .mark-dot { color: var(--stamp); }
+.auth-lead { margin: 0; color: var(--ink-soft); }
+.auth-form { display: grid; gap: 12px; width: 100%; }
+.auth-form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.auth-form .field { width: 100%; }
+.auth-form .err { margin: 0; }
+.auth-submit {
+  justify-self: start; padding: 9px 18px; background: var(--ink); color: var(--paper); letter-spacing: .04em;
+}
+.auth-submit:hover:not(:disabled) { background: var(--stamp); color: var(--stamp-ink); }
+
+.account { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.account b { font-weight: 400; color: var(--ink-soft); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .account b { display: none; } }

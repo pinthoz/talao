@@ -76,9 +76,11 @@ def category_messages(
     prompt = (
         f"{seller}Artigos de um talão (abreviados como na impressão):\n{numbered}\n\n"
         f"Dá uma categoria a cada artigo, escolhida desta lista: {', '.join(CATEGORIES)}.\n"
-        "Fruta, legumes, pão, bebidas e mercearia são \"alimentação\"; comida para animais é "
-        "\"animais\"; combustível e portagens são \"transportes\"; sacos e artigos de cozinha "
-        "ou limpeza são \"casa\". A secção do talão, quando existe, é a melhor pista.\n"
+        "Comida e bebidas compradas numa loja ou supermercado (fruta, legumes, pão, mercearia) são "
+        "\"alimentação\"; pratos, petiscos, sobremesas, cafés e bebidas servidos num restaurante, "
+        "café ou bar são \"restauração\". Comida para animais é \"animais\"; combustível e portagens "
+        "são \"transportes\"; sacos e artigos de cozinha ou limpeza são \"casa\". A secção do "
+        "talão, quando existe, é a melhor pista.\n"
         f'Responde só com JSON: {{"categorias":["...", ...]}}, com {len(descriptions)} '
         "categorias pela mesma ordem."
     )
@@ -230,6 +232,70 @@ SECTION_KEYWORDS = {
 _SECTION_PATTERNS = {
     category: re.compile(rf"\b(?:{pattern})", re.I) for category, pattern in SECTION_KEYWORDS.items()
 }
+
+
+# Where the receipt is from. In a restaurant, café or bar the food and drink
+# are "restauração", whatever they would be on a supermarket receipt; the
+# model categorises each line on its own and calls a Coca-Cola or a focaccia
+# groceries. Matched without accents.
+FOOD_SERVICE_COMPANY = re.compile(
+    r"\b(?:restaurante|rest\.|tasca|tasquinha|taberna|cervejaria|marisqueira|churrasqueira|"
+    r"pizzaria|hamburgueria|sushi|snack|snack-bar|bar|cafe|cafetaria|pastelaria|confeitaria|"
+    r"gelataria|bistro|bistrot|grill|steakhouse|cantina|refeitorio|tapas|ramen|poke|brunch|"
+    r"kitchen|burger|tasty|gourmet|sabores|petiscos)\b",
+    re.I,
+)
+# Shops whose prepared food stays "alimentação" (and fuel stations' shops).
+RETAIL_COMPANY = re.compile(
+    r"\b(?:continente|pingo doce|lidl|aldi|intermarche|minipreco|auchan|jumbo|mercadona|spar|"
+    r"meu super|amanhecer|el corte ingles|supermercados?|hipermercados?|minimercado|mercearia|"
+    r"frutaria|talho|farmacia|parafarmacia|worten|fnac|ikea|leroy merlin|decathlon|primark|"
+    r"galp|bp|repsol|prio|cepsa)\b",
+    re.I,
+)
+# Lines that only a restaurant, café or bar prints.
+FOOD_SERVICE_ITEMS = re.compile(
+    r"\b(?:couvert|menu|prato|pratos|dose|meia dose|sobremesa|entrada|cafe refei\w*|bica|galao|"
+    r"imperial|caneca|jarro|taxa de servico|gorjeta|nigiri|sashimi|gunkan|uramaki|temaki|"
+    r"hossomaki|maki|hot roll|gyoza|bao|ramen|poke|tapas?|petiscos?|francesinha|hamb|burger|"
+    r"bitoque|prego|bifana|tosta|omelete|focaccia|bruschetta|risotto|cocktail|mojito|caipirinha|"
+    r"sangria|vinho da casa|chef)\b",
+    re.I,
+)
+
+
+def food_service_venue(company: str, items: Iterable[Mapping[str, str]]) -> bool:
+    """True when the receipt is from a restaurant, café or bar.
+
+    A known shop never is. Otherwise the seller's name decides, or else the
+    lines: at least two (and a quarter) already categorised "restauração", or
+    at least three (and 30%) that only a restaurant prints.
+    """
+
+    seller = _strip_accents(str(company or ""))
+    if RETAIL_COMPANY.search(seller):
+        return False
+    if FOOD_SERVICE_COMPANY.search(seller):
+        return True
+    lines = list(items)
+    if not lines:
+        return False
+    served = sum(1 for item in lines if item.get("category") == "restauração")
+    if served >= 2 and served >= 0.25 * len(lines):
+        return True
+    printed = sum(1 for item in lines if FOOD_SERVICE_ITEMS.search(_strip_accents(str(item.get("description") or ""))))
+    return printed >= 3 and printed >= 0.3 * len(lines)
+
+
+def apply_food_service(items: list[dict[str, Any]], company: str) -> bool:
+    """In a restaurant, café or bar, turn "alimentação" lines into "restauração"."""
+
+    if not food_service_venue(company, items):
+        return False
+    for item in items:
+        if item.get("category") == "alimentação":
+            item["category"] = "restauração"
+    return True
 
 
 def keyword_category(description: str) -> str | None:

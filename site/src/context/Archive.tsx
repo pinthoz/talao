@@ -1,0 +1,83 @@
+// The history: every reading is kept by the site, in the account's own history
+// (Postgres), so it is the same on any device. Views share it through here: the
+// reading page shows the latest, and the history and spending views change
+// whenever `version` does.
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import * as api from "../lib/api";
+import type { Reading } from "../lib/types";
+import { useToast } from "./Toasts";
+
+const RECENT = 12;
+
+interface ArchiveValue {
+  /** The latest readings (for the reading page). */
+  recent: Reading[];
+  total: number;
+  /** Bumped after every change, so views can fetch again. */
+  version: number;
+  /** Save a new reading (with its photo) or an edit (without). */
+  keep: (reading: Reading, photo?: string) => Promise<Reading | null>;
+  remove: (id: string) => Promise<boolean>;
+  clear: () => Promise<void>;
+}
+
+const ArchiveContext = createContext<ArchiveValue | null>(null);
+
+export function ArchiveProvider({ children }: { children: ReactNode }) {
+  const toast = useToast();
+  const [recent, setRecent] = useState<Reading[]>([]);
+  const [total, setTotal] = useState(0);
+  const [version, setVersion] = useState(0);
+
+  const reload = useCallback(async () => {
+    try {
+      const page = await api.listReadings({ sort: "read_at", order: "desc" }, RECENT);
+      setRecent(page.readings);
+      setTotal(page.total);
+    } catch { /* the app is down; keep what we have */ }
+  }, []);
+
+  useEffect(() => { void reload(); }, [reload]);
+
+  const changed = useCallback(async () => {
+    setVersion((v) => v + 1);
+    await reload();
+  }, [reload]);
+
+  const keep = useCallback(async (reading: Reading, photo?: string) => {
+    try {
+      const saved = await api.saveReading(reading, photo);
+      await changed();
+      return saved;
+    } catch (error) {
+      toast(error instanceof Error ? `Não guardei no histórico: ${error.message}` : "Não guardei no histórico.");
+      return null;
+    }
+  }, [changed, toast]);
+
+  const removeOne = useCallback(async (id: string) => {
+    try {
+      await api.deleteReading(id);
+      await changed();
+      return true;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Não consegui apagar.");
+      return false;
+    }
+  }, [changed, toast]);
+
+  const clear = useCallback(async () => {
+    await api.deleteAllReadings();
+    await changed();
+  }, [changed]);
+
+  const value = useMemo(() => ({ recent, total, version, keep, remove: removeOne, clear }),
+    [recent, total, version, keep, removeOne, clear]);
+  return <ArchiveContext.Provider value={value}>{children}</ArchiveContext.Provider>;
+}
+
+export function useArchive(): ArchiveValue {
+  const value = useContext(ArchiveContext);
+  if (!value) throw new Error("useArchive outside ArchiveProvider");
+  return value;
+}

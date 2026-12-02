@@ -262,13 +262,60 @@ body[data-state="reading"] .photo-hint { visibility: hidden; }
   padding: 7px 12px; background: var(--slip); border: 1.5px solid var(--ink); box-shadow: var(--shadow);
 }
 .viewer-bar button:hover { border-color: var(--stamp); color: var(--stamp); }
-body[data-state="reading"] .photo img { filter: grayscale(1) contrast(1.05) brightness(1.03); }
-.scan {
-  position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--stamp);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stamp) 25%, transparent), 0 0 24px 4px color-mix(in srgb, var(--stamp) 30%, transparent);
-  opacity: 0;
+body[data-state="reading"] .photo img { filter: grayscale(1) contrast(1.08) brightness(.9); }
+
+/* ---------- the scanner: a barcode gun beside the photo sweeps its laser down and up it ---------- */
+/* placed by app.js over the photo (not the frame around it); the gun sits to
+   its right, or just inside its right edge when there is no room */
+.scanner { position: absolute; z-index: 3; pointer-events: none; display: none; }
+body[data-state="reading"] .scanner { display: block; }
+.scan-area { position: absolute; inset: 0; overflow: hidden; }
+.scan-trail { /* the photo under infrared: a faint red cast and scan lines */
+  position: absolute; inset: 0;
+  background:
+    repeating-linear-gradient(to bottom, rgba(255, 40, 20, .07) 0 1px, transparent 1px 3px),
+    rgba(217, 56, 30, .06);
+  mix-blend-mode: multiply;
 }
-body[data-state="reading"] .scan { opacity: 1; animation: scan 2.4s cubic-bezier(.45, 0, .55, 1) infinite alternate; }
+.scan-glow { /* red light on the paper around the line, clipped to the photo */
+  position: absolute; left: 0; right: 0; top: -48px; height: 96px;
+  background: linear-gradient(to bottom, transparent, rgba(255, 45, 20, .22) 50%, transparent);
+  mix-blend-mode: multiply;
+}
+/* back and forth: down to the bottom, up to the top, again */
+.scan-carriage {
+  position: absolute; left: 0; right: 0; top: 0; height: 0;
+  animation: scan-move var(--scan-ms, 2600ms) cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+.scan-beam { /* the laser line on the paper */
+  position: absolute; left: 0; width: 100%; top: -1px; height: 2px;
+  background: #ff3b1f;
+  box-shadow: 0 0 6px 1px rgba(255, 59, 31, .95), 0 0 22px 6px rgba(255, 40, 20, .4);
+  animation: beam-flicker .11s steps(2) infinite;
+}
+.scan-fan { /* the light fanning out of the gun's window onto the paper */
+  position: absolute; left: 0; width: calc(100% + var(--gun-gap, 18px)); top: -9px; height: 18px;
+  background: linear-gradient(to left, rgba(255, 60, 30, .55), rgba(255, 45, 20, .12) 70%, rgba(255, 45, 20, .05));
+  clip-path: polygon(0 0, 100% 42%, 100% 58%, 0 100%);
+  mix-blend-mode: screen;
+}
+.scan-gun {
+  position: absolute; left: calc(100% + var(--gun-gap, 18px) - 4px); top: -28px;
+  width: 96px; height: auto; overflow: visible;
+  transform-origin: 6px 28px;
+  filter: drop-shadow(0 14px 14px rgba(0, 0, 0, .35));
+  animation: gun-tilt var(--scan-ms, 2600ms) cubic-bezier(.45, .05, .55, .95) infinite alternate;
+}
+.scanner.inset .scan-gun { left: calc(100% - 92px); }
+.scanner.inset .scan-fan { width: calc(100% - 92px); }
+.scan-gun .window { animation: beam-flicker .11s steps(2) infinite; }
+.scan-gun .led { animation: blink .5s steps(2) infinite; }
+@keyframes scan-move { from { top: 0; } to { top: 100%; } }
+@keyframes gun-tilt { /* the hand follows the line: aimed a little up at the top, down at the bottom */
+  from { rotate: 7deg; }
+  to { rotate: -6deg; }
+}
+@keyframes beam-flicker { 50% { opacity: .78; } }
 .photo figcaption { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
 
 /* ---------- output ---------- */
@@ -361,14 +408,21 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 .perf { border: 0; border-top: 1.5px dashed var(--line); margin: 22px -28px; }
 
 .items { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
-.items li { display: grid; grid-template-columns: minmax(0, auto) 1fr auto; align-items: baseline; gap: 0 6px; }
+.items li { display: grid; grid-template-columns: 18px minmax(0, auto) 1fr auto; align-items: baseline; gap: 0 6px; }
+.items .icon { align-self: center; display: grid; color: var(--ink-soft); }
+.items .icon .cat-icon { width: 16px; height: 16px; }
 .items .desc { overflow-wrap: anywhere; }
 .items .lead { border-bottom: 1.5px dotted var(--line); transform: translateY(-4px); min-width: 12px; }
 .items .amt { font-variant-numeric: tabular-nums; }
-.items .sub { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); }
+.items .sub { grid-column: 2 / -1; font-size: 11.5px; color: var(--muted); }
 .items-empty { color: var(--muted); font-size: 13px; margin: 0; }
 .items-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
-.items-head .cat { font: italic 400 18px/1 var(--serif); color: var(--ink-soft); }
+.items-head .cat { display: inline-flex; align-items: center; gap: 7px; font: italic 400 18px/1 var(--serif); color: var(--ink-soft); }
+.items-head .cat .cat-icon { width: 19px; height: 19px; color: var(--stamp); }
+/* category icons: thin strokes in the text colour */
+.cat-icon { width: 16px; height: 16px; flex: none; overflow: visible; }
+.cat-icon path, .cat-icon circle, .cat-icon rect { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.cat-icon .dot { fill: currentColor; stroke: none; }
 
 .sum { position: relative; }
 .total {
@@ -409,7 +463,8 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
   list-style: none; margin: 18px 0 0; padding: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px;
 }
-.archive li button {
+.archive li button { position: relative;
+
   width: 100%; text-align: left; display: grid; gap: 8px;
   padding: 10px; background: var(--slip); box-shadow: var(--shadow);
   transition: transform .15s;
@@ -428,7 +483,6 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 
 /* ---------- motion ---------- */
 @keyframes blink { 50% { opacity: 0; } }
-@keyframes scan { from { top: 0; } to { top: calc(100% - 2px); } }
 @keyframes feed { from { transform: translateY(-100%); } to { transform: translateY(0); } }
 @keyframes tear {
   0% { transform: none; }
@@ -453,7 +507,7 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 }
 @media (max-width: 900px) {
   .desk { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .photo { position: static; }
+  .photo { position: relative; }
   .photo-frame { height: 56vh; min-height: 260px; }
   .slip { padding: 28px 20px 28px; }
   .feed { margin-left: 22px; margin-right: 22px; }
@@ -561,3 +615,9 @@ body.dragging .scrap { translate: var(--push-x) var(--push-y); }
   70% { transform: scale(.97) rotate(1deg); }
   100% { transform: none; }
 }
+
+.archive .a-cat { /* the receipt's category, on the photo's corner */
+  position: absolute; top: 18px; right: 18px; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--slip); color: var(--ink); box-shadow: var(--shadow);
+}
+.archive .a-cat .cat-icon { width: 16px; height: 16px; }

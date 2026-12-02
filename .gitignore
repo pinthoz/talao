@@ -10,3 +10,10 @@ __pycache__/
 .env
 .env.*
 *.log
+
+# The page (React): dependencies and build
+web/node_modules/
+web/dist/
+
+# The history (readings and photos)
+data/

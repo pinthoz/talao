@@ -109,3 +109,38 @@ class CategoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FoodServiceVenueTest(unittest.TestCase):
+    """In a restaurant, café or bar, food and drink are "restauração"."""
+
+    def test_restaurant_lines_turn_groceries_into_restauracao(self):
+        from invoice_items import apply_food_service
+
+        items = [{"description": d, "category": c} for d, c in [
+            ("coca-cola zero", "alimentação"), ("focaccia", "alimentação"), ("bao camarao", "alimentação"),
+            ("nigiri de peixe branco trufa", "restauração"), ("gunkan ebi", "restauração"), ("saco papel", "casa")]]
+        self.assertTrue(apply_food_service(items, ""))
+        self.assertEqual([i["category"] for i in items],
+                         ["restauração"] * 5 + ["casa"])
+
+    def test_the_seller_name_alone_is_enough(self):
+        from invoice_items import food_service_venue
+
+        self.assertTrue(food_service_venue("Restaurante O Pátio", [{"description": "agua", "category": "alimentação"}]))
+        self.assertTrue(food_service_venue("café central", []))
+
+    def test_known_shops_never_count_as_restaurants(self):
+        from invoice_items import apply_food_service
+
+        items = [{"description": d, "category": "alimentação"} for d in ("pizza fiambre", "hamb vaca", "sopa legumes")]
+        items.append({"description": "refeicao pronta", "category": "restauração"})
+        items.append({"description": "salada", "category": "restauração"})
+        self.assertFalse(apply_food_service(items, "continente"))
+        self.assertEqual(items[0]["category"], "alimentação")
+
+    def test_a_single_restaurant_word_is_not_enough(self):
+        from invoice_items import food_service_venue
+
+        items = [{"description": d, "category": "alimentação"} for d in ("pao", "leite", "pizza congelada", "arroz")]
+        self.assertFalse(food_service_venue("", items))

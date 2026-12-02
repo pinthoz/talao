@@ -1,0 +1,70 @@
+// The page's calls to the FastAPI app. Errors come back as {"error": "<Portuguese text>"}.
+import type { Health, HistoryFilters, ReadResult, Reading, ReadingsPage, ServerStatus, Stats, Storage } from "./types";
+
+export class ApiFailure extends Error {}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
+  let payload: unknown = null;
+  try { payload = await response.json(); } catch { /* not JSON */ }
+  if (!response.ok) {
+    const message = (payload as { error?: unknown } | null)?.error;
+    throw new ApiFailure(typeof message === "string" ? message : `Erro ${response.status}`);
+  }
+  return payload as T;
+}
+
+export const getStatus = () => call<ServerStatus>("/api/status");
+
+export const switchModel = (id: string) =>
+  call<ServerStatus>("/api/model", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+
+export const extract = (file: File, items: boolean) =>
+  call<ReadResult>(`/api/extract?items=${items ? 1 : 0}`, {
+    method: "POST",
+    headers: { "Content-Type": file.type },
+    body: file,
+  });
+
+// -- the history (kept by the app, in SQLite) ---------------------------------------
+const query = (params: Record<string, string | number | undefined>) => {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") search.set(key, String(value)); });
+  const text = search.toString();
+  return text ? `?${text}` : "";
+};
+
+export const listReadings = (filters: HistoryFilters = {}, limit = 50, offset = 0) =>
+  call<ReadingsPage>(`/api/readings${query({ ...filters, limit, offset })}`);
+
+export const getReading = (id: string) => call<Reading>(`/api/readings/${encodeURIComponent(id)}`);
+
+export const photoUrl = (id: string) => `/api/readings/${encodeURIComponent(id)}/photo`;
+
+/** Save (or update) a reading; photo is a JPEG data URL, sent once with a new reading. */
+export const saveReading = (reading: Reading, photo?: string) =>
+  call<Reading>("/api/readings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...reading, ...(photo ? { photo_base64: photo } : {}) }),
+  });
+
+export const deleteReading = (id: string) =>
+  call<{ deleted: number }>(`/api/readings/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const deleteAllReadings = () => call<{ deleted: number }>("/api/readings?confirm=1", { method: "DELETE" });
+
+export const exportUrl = (kind: "csv" | "items" | "json", filters: HistoryFilters = {}) =>
+  kind === "json" ? "/api/readings/export.json"
+    : `/api/readings/export.csv${query({ ...filters, sort: undefined, order: undefined, items: kind === "items" ? 1 : undefined })}`;
+
+export const getStats = (dateFrom = "", dateTo = "") =>
+  call<Stats>(`/api/stats${query({ date_from: dateFrom, date_to: dateTo })}`);
+
+export const getStorage = () => call<Storage>("/api/storage");
+
+export const getHealth = () => call<Health>("/v1/health");
