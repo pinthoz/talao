@@ -1,20 +1,14 @@
-// Reading many photos: drop or pick them, they are read one after another (each
+// Reading many photos: drop or pick them; they are read one after another (each
 // reading already uses both of llama-server's slots) and kept in the history.
-import { useCallback, useEffect, useRef, useState } from "react";
+// The queue itself lives in context/Batch.tsx, so it survives opening a reading.
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
-import { useArchive } from "../../context/Archive";
+import { useBatch, type JobState } from "../../context/Batch";
 import { useServer } from "../../context/Server";
-import { useSettings } from "../../context/Settings";
-import * as api from "../../lib/api";
-import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, euro, seconds } from "../../lib/format";
-import { makePhoto, makeThumb } from "../../lib/image";
+import { euro, seconds } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import type { Reading } from "../../lib/types";
 import { CategoryIcon, UploadIcon } from "../icons";
 import { usePageState } from "./usePageState";
-
-type JobState = "waiting" | "reading" | "done" | "error";
-interface Job { key: string; file: File; state: JobState; reading?: Reading; error?: string; seconds?: number }
 
 const STATE_LABEL: Record<JobState, string> = { waiting: "à espera", reading: "a ler…", done: "lida", error: "erro" };
 const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replace(",", ".")) || 0;
@@ -22,58 +16,8 @@ const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replac
 export function BatchPage() {
   usePageState();
   const t = useT();
-  const { items: withItems } = useSettings();
-  const { status, setReading } = useServer();
-  const { keep } = useArchive();
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [running, setRunning] = useState(false);
-  const stop = useRef(false);
-  const jobsRef = useRef(jobs);
-  jobsRef.current = jobs;
-
-  const add = useCallback((files: FileList | File[] | null | undefined) => {
-    const accepted = [...(files ?? [])].filter((file) => ACCEPTED_TYPES.includes(file.type) && file.size <= MAX_IMAGE_BYTES);
-    if (!accepted.length) return;
-    setJobs((list) => [...list, ...accepted.map((file, i) => ({ key: `${Date.now()}-${i}-${file.name}`, file, state: "waiting" as JobState }))]);
-  }, []);
-
-  const update = (key: string, change: Partial<Job>) =>
-    setJobs((list) => list.map((job) => (job.key === key ? { ...job, ...change } : job)));
-
-  // One at a time, until the list is done or "parar".
-  const run = useCallback(async () => {
-    if (running) return;
-    setRunning(true);
-    setReading(true);
-    stop.current = false;
-    try {
-      for (;;) {
-        const job = jobsRef.current.find((candidate) => candidate.state === "waiting");
-        if (!job || stop.current) break;
-        update(job.key, { state: "reading" });
-        const started = performance.now();
-        try {
-          const result = await api.extract(job.file, withItems);
-          const reading: Reading = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, when: new Date().toISOString(),
-            name: job.file.name, thumb: await makeThumb(job.file, result.rotation), ...result,
-          };
-          await keep(reading, (await makePhoto(job.file, result.rotation)) || undefined);
-          update(job.key, { state: "done", reading, seconds: (performance.now() - started) / 1000 });
-        } catch (error) {
-          update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
-        }
-      }
-    } finally {
-      setRunning(false);
-      setReading(false);
-    }
-  }, [running, withItems, keep, setReading, t]);
-
-  // Start as soon as there is something waiting.
-  useEffect(() => {
-    if (!running && !stop.current && jobs.some((job) => job.state === "waiting")) void run();
-  }, [jobs, running, run]);
+  const { status } = useServer();
+  const { jobs, running, add, stopAfterThis, resume, clear } = useBatch();
 
   // Drop anywhere on the page.
   useEffect(() => {
@@ -112,9 +56,9 @@ export function BatchPage() {
               {done.length > 0 && <> · {t("total")} <b>{euro(total)}</b></>}
             </p>
             <div className="page-tools">
-              {running && <button type="button" className="link-button" onClick={() => { stop.current = true; }}>{t("parar depois desta")}</button>}
-              {!running && waiting > 0 && <button type="button" className="link-button" onClick={() => { stop.current = false; void run(); }}>{t("continuar")}</button>}
-              {!running && <button type="button" className="link-button" onClick={() => setJobs([])}>{t("limpar a lista")}</button>}
+              {running && <button type="button" className="link-button" onClick={stopAfterThis}>{t("parar depois desta")}</button>}
+              {!running && waiting > 0 && <button type="button" className="link-button" onClick={resume}>{t("continuar")}</button>}
+              {!running && <button type="button" className="link-button" onClick={clear}>{t("limpar a lista")}</button>}
               {done.length > 0 && <Link className="link-button" to="/historico?sort=read_at:desc">{t("ver no histórico")}</Link>}
             </div>
           </div>

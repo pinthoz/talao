@@ -9,6 +9,7 @@ import { ReadingPage } from "./components/views/ReadingPage";
 import { SettingsPage } from "./components/views/SettingsPage";
 import { SpendingPage } from "./components/views/SpendingPage";
 import { ArchiveProvider } from "./context/Archive";
+import { BatchProvider } from "./context/Batch";
 import { ServerProvider, useServer } from "./context/Server";
 import { SettingsProvider } from "./context/Settings";
 import { ToastProvider } from "./context/Toasts";
@@ -34,6 +35,7 @@ export function App() {
       <SettingsProvider>
         <ServerProvider>
           <ArchiveProvider>
+          <BatchProvider>
             <Header />
             <AppDownNotice />
             <Routes>
@@ -46,6 +48,7 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             <Footer />
+          </BatchProvider>
           </ArchiveProvider>
         </ServerProvider>
       </SettingsProvider>

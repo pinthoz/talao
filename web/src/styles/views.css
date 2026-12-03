@@ -32,6 +32,15 @@
   mask: var(--tear-down) 0 0 / 10px 11.2px repeat-x;
 }
 .views a:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+/* the batch's progress on its tab, while it reads in the background */
+.view-badge {
+  margin-left: 6px; padding: 2px 6px 1px; border-radius: 8px; vertical-align: 2px;
+  font: 500 10px/1.2 var(--mono); font-style: normal; letter-spacing: .02em;
+  background: var(--stamp); color: var(--stamp-ink); animation: badge-pulse 1.6s ease-in-out infinite;
+}
+.views a.active .view-badge { background: var(--stamp-ink); color: var(--stamp); }
+@keyframes badge-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .view-badge { animation: none; } }
 @media (max-width: 900px) {
   /* on a phone: the name and a menu button; the views and the tools drop down
      from the top as a slip of paper, printed out of the bar */

@@ -5,6 +5,7 @@
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { AccountContext, type Account } from "../context/Account";
 import { ArchiveProvider } from "../context/Archive";
+import { BatchProvider } from "../context/Batch";
 import { ServerProvider, useServer } from "../context/Server";
 import { SettingsProvider } from "../context/Settings";
 import { ToastProvider } from "../context/Toasts";
@@ -40,10 +41,12 @@ export function Shell({ account, children }: { account: Account; children: React
         <SettingsProvider>
           <ServerProvider>
             <ArchiveProvider>
+            <BatchProvider>
               <Header />
               <Notices />
               <Suspense fallback={null}>{children}</Suspense>
               <Footer />
+            </BatchProvider>
             </ArchiveProvider>
           </ServerProvider>
         </SettingsProvider>

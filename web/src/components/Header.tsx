@@ -1,5 +1,6 @@
 import { Link, NavLink } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
+import { useBatch } from "../context/Batch";
 import { useSettings } from "../context/Settings";
 import { LangSwitch, useT } from "../lib/i18n";
 import { SoundIcon } from "./icons";
@@ -16,6 +17,10 @@ const VIEWS = [
 export function Header() {
   const { items, setItems, sound, toggleSound } = useSettings();
   const t = useT();
+  // While a batch has photos left, its tab shows how far it got (it reads in the background).
+  const { jobs } = useBatch();
+  const finished = jobs.filter((job) => job.state === "done" || job.state === "error").length;
+  const batchBusy = jobs.some((job) => job.state === "waiting" || job.state === "reading");
   // On a phone the views and the tools are in a menu: open with the button,
   // closed by picking a view, a tap outside or Escape.
   const [open, setOpen] = useState(false);
@@ -48,6 +53,7 @@ export function Header() {
         {VIEWS.map((view, index) => (
           <NavLink key={view.to} to={view.to} end={view.end} className={({ isActive }) => (isActive ? "active" : undefined)}>
             <span className="view-n" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{t(view.label)}
+            {view.to === "/lote" && batchBusy && <span className="view-badge" title={t("o lote continua a ler")}>{finished}/{jobs.length}</span>}
           </NavLink>
         ))}
       </nav>
