@@ -402,7 +402,9 @@ a.ledger-row:hover { background: var(--paper-deep); }
   max-width: none; display: grid; align-items: start; column-gap: 40px;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1100px) minmax(250px, 1fr);
 }
-.history-main { grid-column: 2; min-width: 0; }
+/* Tall enough for the spike to sit where it is held (see .spike) from the first paint: while
+   the list is still loading, a short column would pin it to the top and then slide it down. */
+.history-main { grid-column: 2; min-width: 0; min-height: max(640px, 78vh); }
 .spike { /* held in the middle of the screen below the page title (Spike.tsx measures both) */
   grid-column: 3; position: sticky; justify-self: center; width: 230px;
   top: max(16px, calc(var(--from, 110px) + (100vh - var(--from, 110px) - var(--spike-h, 480px)) / 2));
@@ -489,6 +491,7 @@ a.ledger-row:hover { background: var(--paper-deep); }
 }
 @media (max-width: 1100px) {
   .page.with-spike { display: block; max-width: 1180px; }
+  .history-main { min-height: 0; }
   .spike { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .spike-slips li { animation: none; } .spike-slip { transition: none; } }

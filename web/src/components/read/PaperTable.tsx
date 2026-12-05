@@ -1,7 +1,7 @@
 // Sample receipts scattered on the empty page: dealt onto the table, drifting
 // with the pointer, and pushed aside when a photo is dragged in. They can be
 // picked up, thrown and crumpled (paperPhysics.ts).
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, type CSSProperties } from "react";
 import { prefersReducedMotion } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { startTablePhysics, type ScrapSpec } from "./paperPhysics";
@@ -35,11 +35,14 @@ export function PaperTable({ active }: { active: boolean }) {
   const activeRef = useRef(active);
   activeRef.current = active;
 
-  useEffect(() => {
+  // Before the first paint: until the receipts are placed they all sit at the
+  // top-left corner, and the deal animation must not run (nor show) from there.
+  useLayoutEffect(() => {
     const element = table.current;
     if (!element) return;
     const still = prefersReducedMotion();
     const stop = startTablePhysics(element, SCRAPS, () => activeRef.current, still);
+    element.classList.add("placed");
     if (still || !window.matchMedia?.("(pointer: fine)").matches) return stop;
     // The receipts drift with the pointer, the nearer ones (larger --d) more.
     let frame = 0;

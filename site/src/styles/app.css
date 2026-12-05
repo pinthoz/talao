@@ -810,6 +810,7 @@ body.dragging .scrap { translate: var(--push-x) var(--push-y); }
 @media (max-width: 900px) { .table { display: none; } } /* no room beside the text on a phone */
 
 .scrap-paper.dealt { animation: none; }
+.table:not(.placed) .scrap { visibility: hidden; } /* never seen before it is placed */
 .scrap.held .scrap-paper { cursor: grabbing; }
 .scrap.touched .scrap-paper { opacity: calc(.94 * var(--fade)); }
 .scrap.held .scrap-float { filter: drop-shadow(0 22px 22px rgba(22, 21, 19, .28)) drop-shadow(0 2px 1px rgba(22, 21, 19, .08)); }
