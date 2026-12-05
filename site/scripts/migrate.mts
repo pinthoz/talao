@@ -27,6 +27,29 @@ CREATE TABLE IF NOT EXISTS readings (
 );
 CREATE INDEX IF NOT EXISTS readings_user_date ON readings (user_id, invoice_date);
 CREATE INDEX IF NOT EXISTS readings_user_read_at ON readings (user_id, read_at);
+
+-- The same invoice read twice (the same photo again, or another photo of it) is one
+-- invoice: lists, totals and exports only take the ids in unique_ids (the one
+-- corrected by hand, else the first read). The others stay, so a link to one
+-- still opens and "apagar repetidas" can remove them. See src/server/store.ts.
+ALTER TABLE readings ADD COLUMN IF NOT EXISTS photo_key TEXT;
+ALTER TABLE readings ADD COLUMN IF NOT EXISTS doc_key TEXT;
+UPDATE readings SET photo_key = md5(photo) WHERE photo_key IS NULL AND photo IS NOT NULL;
+UPDATE readings SET doc_key =
+    regexp_replace(data->'fields'->>'nif_seller', '\\D', '', 'g') || '|' ||
+    lower(regexp_replace(data->'fields'->>'invoice_number', '\\s+', '', 'g')) || '|' ||
+    round(total_value::numeric, 2)::text
+  WHERE doc_key IS NULL AND total_value IS NOT NULL
+    AND regexp_replace(COALESCE(data->'fields'->>'nif_seller', ''), '\\D', '', 'g') <> ''
+    AND regexp_replace(COALESCE(data->'fields'->>'invoice_number', ''), '\\s+', '', 'g') <> '';
+CREATE OR REPLACE VIEW unique_photos AS SELECT user_id, id, read_at, edited, doc_key FROM (
+    SELECT user_id, id, read_at, edited, doc_key,
+           ROW_NUMBER() OVER (PARTITION BY user_id, COALESCE(photo_key, id) ORDER BY edited DESC, read_at, id) AS rn
+    FROM readings) a WHERE rn = 1;
+CREATE OR REPLACE VIEW unique_ids AS SELECT user_id, id FROM (
+    SELECT user_id, id,
+           ROW_NUMBER() OVER (PARTITION BY user_id, COALESCE(doc_key, id) ORDER BY edited DESC, read_at, id) AS rn
+    FROM unique_photos) b WHERE rn = 1;
 CREATE TABLE IF NOT EXISTS model_endpoint (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     url        TEXT NOT NULL,

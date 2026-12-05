@@ -17,9 +17,11 @@ interface ArchiveValue {
   /** Bumped after every change, so views can fetch again. */
   version: number;
   /** Save a new reading (with its photo) or an edit (without). */
-  keep: (reading: Reading, photo?: string) => Promise<Reading | null>;
+  keep: (reading: Reading, photo?: string, quiet?: boolean) => Promise<Reading | null>;
   remove: (id: string) => Promise<boolean>;
   clear: () => Promise<void>;
+  /** Fetch again after a change made outside this context (such as removing the repeated). */
+  refresh: () => Promise<void>;
 }
 
 const ArchiveContext = createContext<ArchiveValue | null>(null);
@@ -45,10 +47,11 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
     await reload();
   }, [reload]);
 
-  const keep = useCallback(async (reading: Reading, photo?: string) => {
+  const keep = useCallback(async (reading: Reading, photo?: string, quiet = false) => {
     try {
       const saved = await api.saveReading(reading, photo);
       await changed();
+      if (saved.duplicate && !quiet) toast(t("Esta fatura já estava no histórico: não conta duas vezes."));
       return saved;
     } catch (error) {
       toast(error instanceof Error ? t("Não guardei no histórico: {error}", { error: error.message }) : t("Não guardei no histórico."));
@@ -72,8 +75,8 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
     await changed();
   }, [changed]);
 
-  const value = useMemo(() => ({ recent, total, version, keep, remove: removeOne, clear }),
-    [recent, total, version, keep, removeOne, clear]);
+  const value = useMemo(() => ({ recent, total, version, keep, remove: removeOne, clear, refresh: changed }),
+    [recent, total, version, keep, removeOne, clear, changed]);
   return <ArchiveContext.Provider value={value}>{children}</ArchiveContext.Provider>;
 }
 

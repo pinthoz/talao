@@ -70,7 +70,13 @@
   .bar-menu .tool { padding: 9px 12px; transform: none; box-shadow: none; background: var(--paper); border: 1px solid var(--line); }
   .bar-menu .tool::after { content: none; }
   .bar-menu .sound > span { display: inline; }
-  .bar-menu .menu { left: 0; right: auto; }
+  /* the models open inside the panel, pushing the rest down (the panel clips what hangs out of it) */
+  .bar-menu .select-pop.model-pop {
+    position: static; width: auto; margin: 12px 0 0; transform: none; filter: none; animation: none;
+    background: var(--paper); box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .bar-menu .select-pop.model-pop::after { content: none; }
+  .bar-menu .model { width: 100%; }
 }
 @media (min-width: 901px) {
   .bar-menu { display: contents; } /* the views and the tools sit in the bar itself */
@@ -113,10 +119,11 @@ code, .code { font: 400 12.5px/1.6 var(--mono); }
 .field:focus { outline: none; border-color: var(--ink); }
 .field.grow { flex: 1 1 260px; }
 .field-label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { padding: 7px 12px; border: 1.5px solid var(--line); font-size: 13px; color: var(--ink-soft); background: var(--slip); }
-.chip:hover { border-color: var(--ink); color: var(--ink); }
-.chip[aria-checked="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+/* the periods: small paper tickets (see "tickets"), the chosen one in the stamp's colour */
+.chips.ticket-row { gap: 10px; }
+.ticket.quiet.chip { padding: 8px 15px; font-size: 12px; --notch: 4px; }
+.ticket.quiet.chip[aria-checked="true"] { background: var(--stamp); color: var(--stamp-ink); transform: rotate(-1.2deg); font-weight: 600; }
+.ticket.quiet.chip[aria-checked="true"]:hover { color: var(--stamp-ink); }
 
 /* ---------- the ledger (history and batch rows) ---------- */
 .ledger { list-style: none; margin: 0; padding: 0; border-top: 1.5px solid var(--ink); }
@@ -585,8 +592,117 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .vbar.open .vbar-track i { background: var(--stamp); }
 .vbar.open .vbar-track { border-bottom-color: var(--stamp); }
 .bars-hint { margin: 14px 0 0; text-align: center; }
+.back-row { margin: 4px 0 -6px; }
 .month-open { margin-top: 22px; padding-top: 18px; border-top: 1.5px dashed var(--line); animation: month-open .35s cubic-bezier(.2, 1.2, .4, 1); }
 .month-open-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .month-open-head h3 { margin: 0; font: italic 400 26px/1 var(--serif); }
 @keyframes month-open { from { opacity: 0; transform: translateY(-10px); } }
 @media (prefers-reduced-motion: reduce) { .month-open { animation: none; } }
+
+/* ---------- a date, on a calendar leaf (DateField.tsx) ---------- */
+.date-field { position: relative; display: inline-block; }
+.date-button { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--muted); min-width: 156px; text-align: left; }
+.date-button.set { color: var(--ink); }
+.date-button:hover, .date-button[aria-expanded="true"] { border-color: var(--ink); }
+.date-button:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+.date-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--stamp); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.date-pop {
+  position: absolute; z-index: 60; top: calc(100% + 8px); left: 0; width: 226px; padding-bottom: 8px;
+  background: var(--slip); color: var(--ink); transform: rotate(-.8deg); transform-origin: 0 0;
+  filter: drop-shadow(0 1px 0 rgba(22, 21, 19, .1)) drop-shadow(0 16px 20px rgba(22, 21, 19, .22));
+  animation: date-in .3s cubic-bezier(.2, 1.3, .4, 1);
+}
+.date-pop::after { /* torn off the pad */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -11px; height: 14px; background: var(--slip);
+  -webkit-mask: var(--tear-down) 0 0 / 12px 14px repeat-x; mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+}
+@keyframes date-in { from { opacity: 0; transform: translateY(-8px) rotate(-3deg); } }
+.date-band {
+  position: relative; display: grid; grid-template-columns: auto auto 1fr auto auto; align-items: center; gap: 2px;
+  padding: 16px 5px 8px; background: var(--stamp); color: var(--stamp-ink);
+}
+.date-band i { /* the binding holes: punched through, in their own strip above the text */
+  position: absolute; top: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--paper);
+  box-shadow: inset 0 1.5px 2px rgba(0, 0, 0, .45), 0 1px 0 rgba(255, 255, 255, .25);
+}
+.date-band i:nth-of-type(1) { left: calc(50% - 26px); } .date-band i:nth-of-type(2) { left: calc(50% + 18px); }
+.date-band b { text-align: center; font: 600 9.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+.date-band button { width: 20px; height: 20px; border-radius: 50%; font-size: 14px; line-height: 1; color: var(--stamp-ink); transition: background .15s, transform .2s cubic-bezier(.2, 1.6, .4, 1); }
+.date-band button:hover { background: color-mix(in srgb, var(--stamp-ink) 22%, transparent); transform: scale(1.12); }
+.date-band button:focus-visible { outline: 2px solid var(--stamp-ink); outline-offset: -2px; }
+.date-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 7px 9px 2px; }
+.date-head { text-align: center; font: 500 8.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding-bottom: 3px; }
+.date-day {
+  aspect-ratio: 1; display: grid; place-items: center; font: 500 10.5px/1 var(--mono); color: var(--ink);
+  border: 1px dashed transparent; transition: transform .2s cubic-bezier(.2, 1.6, .4, 1), background .15s;
+}
+.date-day:hover:not(.off) { border-color: var(--line); background: color-mix(in srgb, var(--stamp) 10%, var(--slip)); transform: translateY(-1px) rotate(-3deg); }
+.date-day.today { border: 1px solid var(--stamp); color: var(--stamp); }
+.date-day.sel { background: var(--stamp); border-color: var(--stamp); color: var(--stamp-ink); transform: rotate(-4deg) scale(1.08); }
+.date-day.off { color: var(--line); cursor: default; text-decoration: line-through; }
+.date-day:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.date-foot { padding: 4px 9px 0; gap: 6px; justify-content: space-between; filter: none; }
+@media (max-width: 600px) { .date-pop { width: min(226px, calc(100vw - 32px)); } }
+@media (prefers-reduced-motion: reduce) { .date-pop { animation: none; } }
+
+.date-foot .ticket.quiet { padding: 5px 9px 5px 8px; font-size: 10.5px; --notch: 3px; }
+.date-foot .ticket-icon { width: 12px; height: 12px; }
+.date-button { min-width: 138px; }
+/* the year, clicked: twelve years to choose from (DateField) */
+.date-year { padding: 1px 3px; margin-left: 2px; font: inherit; letter-spacing: inherit; color: inherit; border-bottom: 1.5px dashed currentColor; cursor: pointer; transition: background .15s, transform .2s cubic-bezier(.2, 1.6, .4, 1); }
+.date-year:hover { background: color-mix(in srgb, var(--stamp-ink) 22%, transparent); transform: translateY(-1px); }
+.date-year:focus-visible { outline: 2px solid var(--stamp-ink); outline-offset: 1px; }
+.date-band button:disabled { opacity: .35; cursor: default; transform: none; background: none; }
+.date-years { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 10px 11px 6px; }
+.date-yearcell {
+  padding: 9px 0 8px; font: 500 11.5px/1 var(--mono); color: var(--ink); border: 1px dashed var(--line);
+  transition: transform .2s cubic-bezier(.2, 1.6, .4, 1), background .15s;
+}
+.date-yearcell:hover:not(.off) { background: color-mix(in srgb, var(--stamp) 10%, var(--slip)); transform: translateY(-1px) rotate(-2deg); }
+.date-yearcell.today { border: 1px solid var(--stamp); color: var(--stamp); }
+.date-yearcell.sel { background: var(--stamp); border-color: var(--stamp); color: var(--stamp-ink); transform: rotate(-3deg) scale(1.05); }
+.date-yearcell.off { color: var(--line); cursor: default; text-decoration: line-through; }
+.date-yearcell:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+/* the year is text on the band, not a round arrow button */
+.date-band .date-year { width: auto; height: auto; border-radius: 0; font: inherit; line-height: inherit; padding: 1px 2px 2px; margin-left: 3px; }
+.date-band .date-year:hover { background: none; transform: none; border-bottom-style: solid; }
+
+/* ---------- a list to choose from, on a strip of receipt paper (Select.tsx) ---------- */
+.select { position: relative; display: inline-block; }
+.select-button { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; text-align: left; padding-right: 12px; }
+.select-button:hover, .select-button[aria-expanded="true"] { border-color: var(--ink); }
+.select-button:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+.select-icon { display: inline-grid; place-items: center; flex: none; color: var(--stamp); }
+.select-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.select-icon .cat-icon { width: 16px; height: 16px; }
+/* the ticket icons are drawn bare here, not in a stamp */
+.select-icon .ticket-icon { width: 16px; height: 16px; padding: 0; border-radius: 0; background: none; color: inherit; stroke-width: 1.7; }
+.select-prefix { color: var(--muted); }
+.select-chevron { width: 10px; height: 7px; flex: none; margin-left: 2px; fill: none; stroke: var(--ink-soft); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s cubic-bezier(.2, 1.4, .4, 1); }
+.select-button[aria-expanded="true"] .select-chevron { transform: rotate(180deg); }
+.select-pop {
+  position: absolute; z-index: 60; top: calc(100% + 8px); left: 0; min-width: max(100%, 224px); padding: 0 0 6px;
+  background: var(--slip); color: var(--ink); transform: rotate(.5deg); transform-origin: 0 0;
+  filter: drop-shadow(0 1px 0 rgba(22, 21, 19, .1)) drop-shadow(0 16px 20px rgba(22, 21, 19, .22));
+  animation: select-in .28s cubic-bezier(.2, 1.3, .4, 1);
+}
+.select-pop::after { /* torn off the roll */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -11px; height: 14px; background: var(--slip);
+  -webkit-mask: var(--tear-down) 0 0 / 12px 14px repeat-x; mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+}
+@keyframes select-in { from { opacity: 0; transform: translateY(-8px) rotate(2deg); } }
+.select-title { margin: 0; padding: 12px 14px 8px; font: 600 9.5px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--stamp); border-bottom: 1.5px dashed var(--line); }
+.select-title span::before { content: "✂ "; letter-spacing: 0; }
+.select-list { list-style: none; margin: 0; padding: 2px 0 0; max-height: min(400px, 62vh); overflow-y: auto; }
+.select-option {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; text-align: left; font-size: 13px; color: var(--ink);
+  border-bottom: 1px dashed color-mix(in srgb, var(--line) 70%, transparent); transition: background .12s, padding-left .18s cubic-bezier(.2, 1.4, .4, 1);
+}
+.select-list li:last-child .select-option { border-bottom: 0; }
+.select-label { flex: 1; white-space: nowrap; }
+.select-option:hover, .select-option:focus-visible { outline: none; background: color-mix(in srgb, var(--stamp) 9%, var(--slip)); padding-left: 18px; }
+.select-option:focus-visible { box-shadow: inset 2px 0 0 var(--stamp); }
+.select-option.sel { color: var(--stamp); font-weight: 600; }
+.select-stamp { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--stamp); color: var(--stamp-ink); transform: rotate(-12deg); animation: stamp-on .3s cubic-bezier(.2, 1.4, .4, 1); }
+.select-stamp .ticket-icon { width: 18px; height: 18px; padding: 3px; background: none; stroke-width: 2.6; }
+@media (prefers-reduced-motion: reduce) { .select-pop, .select-stamp { animation: none; } }

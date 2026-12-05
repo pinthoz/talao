@@ -1,12 +1,13 @@
-// Beside the history: the latest readings on a receipt spike, the metal spike a
-// café pushes its receipts onto. They drop onto it one by one when the page
-// opens (a new reading drops onto the pile). The newest is on top, run through
+// Beside the history: the first readings of the list on a receipt spike, the metal
+// spike a café pushes its receipts onto. It follows the list's filters: with two
+// invoices found, two are on it. They drop onto it one by one (also when the
+// filters bring others). The first of the list is on top, run through
 // by the spike; the older ones are a pile of paper edges until hovered, when
 // one comes to the front and shows what it was. Clicking opens it.
 import { useLayoutEffect, useRef, type CSSProperties } from "react";
-import { useArchive } from "../../context/Archive";
 import { dayLabel } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import type { Reading } from "../../lib/types";
 import { Link } from "react-router-dom";
 
 const ON_THE_SPIKE = 9;
@@ -14,10 +15,9 @@ const TILTS = [-7, 6, -3, 9, -6, 2, -9, 5, -2];
 const WIDTHS = [150, 142, 156, 146, 152, 140, 154, 148, 152];
 const HEIGHTS = [98, 108, 94, 112, 100, 106, 96, 110, 104];
 
-export function Spike() {
+export function Spike({ readings, total, filtered, loading }: { readings: Reading[]; total: number; filtered: boolean; loading: boolean }) {
   const t = useT();
-  const { recent } = useArchive();
-  const pinned = recent.slice(0, ON_THE_SPIKE).reverse(); // the oldest at the bottom
+  const pinned = readings.slice(0, ON_THE_SPIKE).reverse(); // the first of the list on top
   const top = pinned.length - 1;
   const aside = useRef<HTMLElement>(null);
 
@@ -60,7 +60,10 @@ export function Spike() {
         <div className="spike-base" aria-hidden="true" />
       </div>
       <p className="spike-caption">
-        {pinned.length ? t(pinned.length === 1 ? "a última, no espeto" : "as últimas {n}, no espeto", { n: pinned.length }) : t("o espeto está vazio")}
+        {loading ? "" : !pinned.length ? t("o espeto está vazio")
+          : filtered ? (pinned.length === 1 && total === 1 ? t("o único resultado, no espeto")
+              : t(total > pinned.length ? "os {n} primeiros resultados, no espeto" : "os {n} resultados, no espeto", { n: pinned.length }))
+          : t(pinned.length === 1 ? "a última, no espeto" : "as últimas {n}, no espeto", { n: pinned.length })}
       </p>
     </aside>
   );

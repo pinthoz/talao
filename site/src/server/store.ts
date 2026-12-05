@@ -5,6 +5,7 @@
 // for searching and sums, a small thumbnail and the upright photo as JPEG.
 // Spending by category comes from the item lines when there are any (scaled to
 // the receipt's total, which discounts can lower), otherwise from the receipt.
+import { createHash } from "node:crypto";
 import type { Reading, ReadingsPage, Stats } from "@/lib/types";
 import { query } from "./db";
 import { HttpError } from "./http";
@@ -76,20 +77,49 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
   // An edit (no photo, no thumb) keeps the ones it had.
   await query(
     `INSERT INTO readings (user_id, id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
-                           total_value, iva_value, category, edited, data, thumb, photo)
-     VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                           total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key)
+     VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
      ON CONFLICT (user_id, id) DO UPDATE SET
        read_at = EXCLUDED.read_at, updated_at = now(), name = EXCLUDED.name, model_id = EXCLUDED.model_id,
        company = EXCLUDED.company, nif_seller = EXCLUDED.nif_seller, invoice_date = EXCLUDED.invoice_date,
        total_value = EXCLUDED.total_value, iva_value = EXCLUDED.iva_value, category = EXCLUDED.category,
        edited = EXCLUDED.edited, data = EXCLUDED.data,
        thumb = CASE WHEN EXCLUDED.thumb = '' THEN readings.thumb ELSE EXCLUDED.thumb END,
-       photo = COALESCE(EXCLUDED.photo, readings.photo)`,
+       photo = COALESCE(EXCLUDED.photo, readings.photo),
+       photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key`,
     [userId, id, readAt, String(reading.name ?? ""), String(reading.model?.id ?? ""), f.company, f.nif_seller,
      isoDate(f.date), amount(f.total), amount(f.iva_amount), reading.receipt_category || null, Boolean(reading.edited),
-     JSON.stringify(reading), thumb, photo],
+     JSON.stringify(reading), thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
   );
-  return (await get(userId, id))!;
+  const saved = (await get(userId, id))!;
+  const [kept] = await query("SELECT 1 FROM unique_ids WHERE user_id = $1 AND id = $2", [userId, id]);
+  if (!kept) saved.duplicate = true; // the same invoice was already in the history
+  return saved;
+}
+
+/**
+ * What makes two readings the same invoice (besides the same photo): the seller's
+ * tax ID, the invoice number and the total, when all three were read. Same as
+ * _keys in app/store.py, and as the backfill in scripts/migrate.mts.
+ */
+function docKey(f: Reading["fields"]): string | null {
+  const nif = String(f.nif_seller ?? "").replace(/\D/g, "");
+  const number = String(f.invoice_number ?? "").replace(/\s+/g, "").toLowerCase();
+  const total = amount(f.total);
+  return nif && number && total !== null ? `${nif}|${number}|${total.toFixed(2)}` : null;
+}
+
+/** Readings the lists leave out because that invoice is already in the history. */
+export async function duplicates(userId: string): Promise<number> {
+  const [row] = await query<{ n: string }>(
+    `SELECT (SELECT COUNT(*) FROM readings WHERE user_id = $1) - (SELECT COUNT(*) FROM unique_ids WHERE user_id = $1) AS n`, [userId]);
+  return Number(row.n);
+}
+
+export async function removeDuplicates(userId: string): Promise<number> {
+  const rows = await query(
+    "DELETE FROM readings WHERE user_id = $1 AND id NOT IN (SELECT id FROM unique_ids WHERE user_id = $1) RETURNING id", [userId]);
+  return rows.length;
 }
 
 export async function remove(userId: string, id: string): Promise<boolean> {
@@ -122,7 +152,7 @@ export async function photo(userId: string, id: string): Promise<Buffer | null> 
 }
 
 function where(userId: string, filters: Filters): [string, unknown[]] {
-  const clauses = ["user_id = $1"];
+  const clauses = ["user_id = $1", "id IN (SELECT id FROM unique_ids WHERE user_id = $1)"];
   const values: unknown[] = [userId];
   const add = (clause: (n: string) => string, value: unknown) => { values.push(value); clauses.push(clause(`$${values.length}`)); };
   const q = (filters.q ?? "").trim();
@@ -160,7 +190,7 @@ export async function storage(userId: string): Promise<{ path: string; bytes: nu
   const [row] = await query<{ readings: string; bytes: string | null }>(
     `SELECT COUNT(*) AS readings,
             SUM(COALESCE(octet_length(photo), 0) + octet_length(thumb) + octet_length(data::text)) AS bytes
-       FROM readings WHERE user_id = $1`, [userId]);
+       FROM readings WHERE user_id = $1 AND id IN (SELECT id FROM unique_ids WHERE user_id = $1)`, [userId]);
   return { path: "", bytes: Number(row.bytes ?? 0), readings: Number(row.readings) };
 }
 

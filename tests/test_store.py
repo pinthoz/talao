@@ -78,6 +78,47 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(stats["top_companies"][0]["company"], "bp")
         self.assertEqual(self.store.stats(date_from="2026-12-01")["total"], 52.0)  # b, and c read on 2026-12-01
 
+    def numbered(self, reading_id, number="FS 1/23", total="10,00", **extra):
+        item = reading(reading_id, "loja", total, **extra)
+        item["fields"]["invoice_number"] = number
+        return item
+
+    def test_the_same_invoice_read_again_is_not_counted_twice(self):
+        self.assertNotIn("duplicate", self.store.save(self.numbered("a")))
+        # same seller, number and total: another reading (or another photo) of it
+        again = self.store.save(self.numbered("b", number="fs 1/23"))
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(self.store.search()["total"], 1)
+        self.assertEqual(self.store.stats()["total"], 10.0)
+        self.assertEqual(Store.to_csv(self.store.all()).count("\r\n"), 2)  # the header and one invoice
+        self.assertIsNotNone(self.store.get("b"))  # a link to the copy still opens
+        # another total is another invoice, and so is another number
+        self.assertNotIn("duplicate", self.store.save(self.numbered("c", total="12,00")))
+        self.assertNotIn("duplicate", self.store.save(self.numbered("d", number="FS 2/23")))
+        self.assertEqual(self.store.search()["total"], 3)
+
+    def test_the_same_photo_is_the_same_invoice(self):
+        photo = base64.b64encode(b"\xff\xd8same").decode()
+        self.store.save(reading("a", "padaria", "2,00", photo_base64=photo))  # no invoice number
+        self.assertTrue(self.store.save(reading("b", "padaria", "2,10", photo_base64=photo))["duplicate"])
+        # no number and no photo: nothing says they are the same, so both count
+        self.store.save(reading("c", "café", "1,00"))
+        self.assertNotIn("duplicate", self.store.save(reading("d", "café", "1,00")))
+        self.assertEqual(self.store.search()["total"], 3)
+
+    def test_the_corrected_copy_is_the_one_that_stays(self):
+        self.store.save(self.numbered("a"))
+        self.store.save({**self.numbered("b"), "edited": True})
+        self.assertEqual([r["id"] for r in self.store.search()["readings"]], ["b"])
+
+    def test_repeated_readings_can_be_deleted(self):
+        self.store.save(self.numbered("a"))
+        self.store.save(self.numbered("b"))
+        self.assertEqual(self.store.duplicates(), 1)
+        self.assertEqual(self.store.delete_duplicates(), 1)
+        self.assertEqual((self.store.duplicates(), self.store.search()["total"]), (0, 1))
+        self.assertIsNotNone(self.store.get("a"))
+
     def test_csv(self):
         items = [{"description": "pão", "quantity": "1", "amount": "1,20", "category": "alimentação"}]
         self.store.save(reading("a", "padaria; do largo", "1,20", items=items))

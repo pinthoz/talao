@@ -211,6 +211,17 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         return Response(body, media_type="application/json; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="talao-historico.json"'})
 
+    @app.get("/api/readings/duplicates", include_in_schema=False)
+    def count_duplicates() -> dict[str, Any]:
+        """Readings the lists leave out because that invoice is already in the history."""
+        return {"count": history.duplicates()}
+
+    @app.delete("/api/readings/duplicates", include_in_schema=False, dependencies=[Depends(same_origin)])
+    def delete_duplicates(confirm: int = 0) -> dict[str, Any]:
+        if confirm != 1:
+            raise ApiError(400, "Para apagar as repetidas, confirma (confirm=1).", "bad_request")
+        return {"deleted": history.delete_duplicates()}
+
     @app.get("/api/readings/{reading_id}", include_in_schema=False)
     def get_reading(reading_id: str) -> dict[str, Any]:
         reading = history.get(reading_id)

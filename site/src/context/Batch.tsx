@@ -18,7 +18,7 @@ import { useSettings } from "./Settings";
 const AT_ONCE = 4;
 
 export type JobState = "waiting" | "reading" | "done" | "error";
-export interface Job { key: string; file: File; state: JobState; reading?: Reading; error?: string; seconds?: number }
+export interface Job { key: string; file: File; state: JobState; reading?: Reading; error?: string; seconds?: number; duplicate?: boolean }
 
 interface BatchValue {
   jobs: Job[];
@@ -78,8 +78,8 @@ export function BatchProvider({ children }: { children: ReactNode }) {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, when: new Date().toISOString(),
             name: job.file.name, thumb: await makeThumb(job.file, result.rotation), ...result,
           };
-          await latest.current.keep(reading, (await makePhoto(job.file, result.rotation)) || undefined);
-          update(job.key, { state: "done", reading, seconds: (performance.now() - started) / 1000 });
+          const saved = await latest.current.keep(reading, (await makePhoto(job.file, result.rotation)) || undefined, true);
+          update(job.key, { state: "done", reading, duplicate: Boolean(saved?.duplicate), seconds: (performance.now() - started) / 1000 });
         } catch (error) {
           update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
         }

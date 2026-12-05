@@ -58,6 +58,10 @@ export const saveReading = (reading: Reading, photo?: string) =>
 export const deleteReading = (id: string) =>
   call<{ deleted: number }>(`/api/readings/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+/** Readings the lists leave out because the same invoice is already there. */
+export const getDuplicates = () => call<{ count: number }>("/api/readings/duplicates");
+export const deleteDuplicates = () => call<{ deleted: number }>("/api/readings/duplicates?confirm=1", { method: "DELETE" });
+
 export const deleteAllReadings = () => call<{ deleted: number }>("/api/readings?confirm=1", { method: "DELETE" });
 
 export const exportUrl = (kind: "csv" | "items" | "json", filters: HistoryFilters = {}) =>

@@ -20,11 +20,13 @@ export function SettingsPage() {
   const t = useT();
   const { items, setItems, sound, toggleSound } = useSettings();
   const { status, reading, switchTo } = useServer();
-  const { version, clear } = useArchive();
+  const { version, clear, refresh } = useArchive();
   const [storage, setStorage] = useState<Storage | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
+  const [repeated, setRepeated] = useState(0);
 
   useEffect(() => { api.getStorage().then(setStorage).catch(() => setStorage(null)); }, [version]);
+  useEffect(() => { api.getDuplicates().then((result) => setRepeated(result.count)).catch(() => setRepeated(0)); }, [version]);
   useEffect(() => { api.getHealth().then(setHealth).catch(() => setHealth(null)); }, []);
 
   const canSwitch = Boolean(status?.can_switch && !status.switching && !status.busy && !reading);
@@ -68,6 +70,9 @@ export function SettingsPage() {
         <h2>{t("os teus dados")}</h2>
         <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {size(storage.bytes)} · <code>{storage.path}</code></> : "…"}</p>
         <p className="muted small">{t("Ficam só neste computador. As fotos guardadas são a versão endireitada, com cerca de 1600 px.")}</p>
+        {repeated > 0 && (
+          <p className="muted small">{t(repeated === 1 ? "{n} leitura repetida não conta nas listas nem nas despesas." : "{n} leituras repetidas não contam nas listas nem nas despesas.", { n: repeated })}</p>
+        )}
         <div className="ticket-row">
           <a className="ticket hot" href={api.exportUrl("json")}><TicketFace icon="json" kicker="json">{t("exportar tudo")}</TicketFace></a>
           <a className="ticket" href={api.exportUrl("csv")}><TicketFace icon="download" kicker="csv">{t("faturas")}</TicketFace></a>
@@ -77,6 +82,14 @@ export function SettingsPage() {
             await clear();
             toast(t("Histórico apagado"));
           }}><TicketIcon name="clear" />{t("apagar o histórico")}</button>
+          {repeated > 0 && (
+            <button type="button" className="ticket quiet" onClick={async () => {
+              if (!window.confirm(t("Apagar as {n} leituras repetidas, com as fotos? A fatura original fica.", { n: repeated }))) return;
+              await api.deleteDuplicates();
+              await refresh();
+              toast(t("Repetidas apagadas"));
+            }}><TicketIcon name="close" />{t("apagar repetidas")}</button>
+          )}
         </div>
       </section>
 

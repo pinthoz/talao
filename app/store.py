@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import hashlib
 import io
 import json
 import os
@@ -49,12 +50,44 @@ CREATE TABLE IF NOT EXISTS readings (
     edited       INTEGER NOT NULL DEFAULT 0,
     data         TEXT NOT NULL,
     thumb        TEXT NOT NULL DEFAULT '',
-    photo        BLOB
+    photo        BLOB,
+    photo_key    TEXT,
+    doc_key      TEXT
 );
 CREATE INDEX IF NOT EXISTS readings_date ON readings (invoice_date);
 CREATE INDEX IF NOT EXISTS readings_read_at ON readings (read_at);
 CREATE INDEX IF NOT EXISTS readings_company ON readings (company);
 """
+
+# The same invoice read twice (the same photo again, or another photo of it) is
+# one invoice: lists, totals and exports only take the ids in unique_ids, one of
+# each (the one corrected by hand, else the first read). The others stay in the
+# table, so a link to one still opens and "apagar repetidas" can remove them.
+# The views carry no photos or JSON, so they are cheap.
+VIEWS = """
+DROP VIEW IF EXISTS unique_ids;
+DROP VIEW IF EXISTS unique_photos;
+CREATE VIEW unique_photos AS SELECT id, read_at, edited, doc_key FROM (
+    SELECT id, read_at, edited, doc_key,
+           ROW_NUMBER() OVER (PARTITION BY COALESCE(photo_key, id) ORDER BY edited DESC, read_at, id) AS rn
+    FROM readings) WHERE rn = 1;
+CREATE VIEW unique_ids AS SELECT id FROM (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY COALESCE(doc_key, id) ORDER BY edited DESC, read_at, id) AS rn
+    FROM unique_photos) WHERE rn = 1;
+"""
+UNIQUE = "id IN (SELECT id FROM unique_ids)"
+
+
+def _keys(fields: dict[str, Any], photo: bytes | None) -> tuple[str | None, str | None]:
+    """(photo_key, doc_key): what makes two readings the same invoice. The photo's
+    hash when there is a photo; the seller's tax ID, the invoice number and the
+    total when all three were read (a receipt with no number can only match by photo)."""
+    photo_key = hashlib.sha1(photo).hexdigest() if photo else None
+    nif = re.sub(r"\D", "", str(fields.get("nif_seller") or ""))
+    number = re.sub(r"\s+", "", str(fields.get("invoice_number") or "")).lower()
+    total = _amount(str(fields.get("total") or ""))
+    doc_key = f"{nif}|{number}|{total:.2f}" if nif and number and total is not None else None
+    return photo_key, doc_key
 
 
 class StoreError(ValueError):
@@ -89,7 +122,21 @@ class Store:
         self._db.row_factory = sqlite3.Row
         with self._lock:
             self._db.executescript(SCHEMA)
+            self._migrate()
+            self._db.executescript(VIEWS)
             self._db.commit()
+
+    def _migrate(self) -> None:
+        """Histories made before the duplicate keys get them (once)."""
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(readings)")}
+        for column in ("photo_key", "doc_key"):
+            if column not in columns:
+                self._db.execute(f"ALTER TABLE readings ADD COLUMN {column} TEXT")
+        if self._db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            for row in self._db.execute("SELECT id, data, photo FROM readings").fetchall():
+                photo_key, doc_key = _keys(json.loads(row["data"]).get("fields") or {}, row["photo"])
+                self._db.execute("UPDATE readings SET photo_key = ?, doc_key = ? WHERE id = ?", (photo_key, doc_key, row["id"]))
+            self._db.execute("PRAGMA user_version = 1")
 
     # -- writing ---------------------------------------------------------------------
     def save(self, reading: dict[str, Any]) -> dict[str, Any]:
@@ -121,22 +168,39 @@ class Store:
             self._db.execute(
                 """INSERT OR REPLACE INTO readings
                    (id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
-                    total_value, iva_value, category, edited, data, thumb, photo)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (reading_id, read_at, _now(), str(reading.get("name") or ""),
                  str((reading.get("model") or {}).get("id") or ""),
                  reading["fields"]["company"], reading["fields"]["nif_seller"], _iso_date(reading["fields"]["date"]),
                  _amount(reading["fields"]["total"]), _amount(reading["fields"]["iva_amount"]),
                  reading.get("receipt_category") or None, int(bool(reading.get("edited"))),
-                 json.dumps(reading, ensure_ascii=False), thumb, photo))
+                 json.dumps(reading, ensure_ascii=False), thumb, photo, *_keys(reading["fields"], photo)))
             self._db.commit()
-        return self.get(reading_id)  # type: ignore[return-value]
+            kept = self._db.execute("SELECT 1 FROM unique_ids WHERE id = ?", (reading_id,)).fetchone()
+        saved = self.get(reading_id)
+        if saved is not None and not kept:
+            saved["duplicate"] = True  # the same invoice was already in the history
+        return saved  # type: ignore[return-value]
 
     def delete(self, reading_id: str) -> bool:
         with self._lock:
             deleted = self._db.execute("DELETE FROM readings WHERE id = ?", (reading_id,)).rowcount
             self._db.commit()
         return bool(deleted)
+
+    def duplicates(self) -> int:
+        """How many readings the lists leave out because the invoice is already there."""
+        with self._lock:
+            return self._db.execute("SELECT (SELECT COUNT(*) FROM readings) - (SELECT COUNT(*) FROM unique_ids)").fetchone()[0]
+
+    def delete_duplicates(self) -> int:
+        """Remove the readings the lists leave out (their photos too)."""
+        with self._lock:
+            deleted = self._db.execute("DELETE FROM readings WHERE id NOT IN (SELECT id FROM unique_ids)").rowcount
+            self._db.commit()
+            self._db.execute("VACUUM")
+        return deleted
 
     def delete_all(self) -> int:
         with self._lock:
@@ -164,7 +228,7 @@ class Store:
         return row["photo"] if row and row["photo"] is not None else None
 
     def _where(self, q: str = "", category: str = "", date_from: str = "", date_to: str = "") -> tuple[str, list[Any]]:
-        clauses, values = [], []
+        clauses, values = [UNIQUE], []
         if q.strip():
             clauses.append("(company LIKE ? OR nif_seller LIKE ? OR name LIKE ? OR data LIKE ?)")
             like = f"%{q.strip()}%"
@@ -182,7 +246,7 @@ class Store:
         if date_to:
             clauses.append(f"{day} <= ?")
             values.append(date_to)
-        return (" WHERE " + " AND ".join(clauses)) if clauses else "", values
+        return " WHERE " + " AND ".join(clauses), values
 
     def search(self, q: str = "", category: str = "", date_from: str = "", date_to: str = "",
                sort: str = "date", order: str = "desc", limit: int = 50, offset: int = 0) -> dict[str, Any]:

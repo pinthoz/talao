@@ -1,6 +1,6 @@
 // Spending: how much, on what, when and where, for a chosen period.
 // Every bar opens the history filtered to what it adds up.
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useArchive } from "../../context/Archive";
 import * as api from "../../lib/api";
@@ -8,6 +8,7 @@ import { dayLabel, euro, isoDay, monthLabel } from "../../lib/format";
 import { locale, useT } from "../../lib/i18n";
 import type { Stats } from "../../lib/types";
 import { CategoryIcon, TicketIcon } from "../icons";
+import { DateField } from "../DateField";
 import { PeriodTicket } from "../Ticket";
 import { usePageState } from "./usePageState";
 
@@ -45,6 +46,12 @@ function fillMonths(rows: Stats["by_month"]): Stats["by_month"] {
     out.push(known.get(key) ?? { month: key, total: 0, count: 0 });
   }
   return out;
+}
+
+// The period and the open month survive a visit to the history (the way back from it).
+const KEEP = "talao.spending";
+function readSaved(): { preset?: Preset; custom?: [string, string]; openMonth?: string } {
+  try { return JSON.parse(sessionStorage.getItem(KEEP) ?? "{}"); } catch { return {}; }
 }
 
 const pct = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "0%");
@@ -100,8 +107,9 @@ export function SpendingPage() {
   const t = useT();
   const navigate = useNavigate();
   const { version } = useArchive();
-  const [preset, setPreset] = useState<Preset>("month");
-  const [custom, setCustom] = useState<[string, string]>(() => range("3-months"));
+  const saved = useMemo(readSaved, []);
+  const [preset, setPreset] = useState<Preset>(saved.preset ?? "month");
+  const [custom, setCustom] = useState<[string, string]>(saved.custom ?? range("3-months"));
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState("");
   const [from, to] = preset === "custom" ? custom : range(preset);
@@ -117,8 +125,15 @@ export function SpendingPage() {
   const months = useMemo(() => fillMonths(stats?.by_month ?? []), [stats]);
   const singleMonth = months.length === 1 ? months[0].month : "";
   // With several months, a bar opens its month as a calendar under the chart.
-  const [openMonth, setOpenMonth] = useState("");
-  useEffect(() => { setOpenMonth(""); }, [from, to]);
+  const [openMonth, setOpenMonth] = useState(saved.openMonth ?? "");
+  // A new period closes the open month (not when the page opens with the one it had).
+  const lastPeriod = useRef(`${from}|${to}`);
+  useEffect(() => {
+    if (lastPeriod.current === `${from}|${to}`) return;
+    lastPeriod.current = `${from}|${to}`;
+    setOpenMonth("");
+  }, [from, to]);
+  useEffect(() => { sessionStorage.setItem(KEEP, JSON.stringify({ preset, custom, openMonth })); }, [preset, custom, openMonth]);
   // An app started before the server returned by_day: add the days up from the invoices.
   const [fallbackDays, setFallbackDays] = useState<Stats["by_day"]>([]);
   const needsDays = Boolean((singleMonth || openMonth) && stats && !stats.by_day);
@@ -155,6 +170,8 @@ export function SpendingPage() {
   }, [months, yearly]);
   const history = (extra: Record<string, string>) => {
     const params = new URLSearchParams({ ...(from ? { date_from: from } : {}), ...(to ? { date_to: to } : {}), ...extra });
+    params.set("from", "despesas");   // the history offers a way back
+    sessionStorage.setItem("talao.from-spending", "1");   // ...which is one step back, here
     navigate(`/historico?${params}`);
   };
   const columnRange = (key: string): Record<string, string> => {
@@ -179,16 +196,16 @@ export function SpendingPage() {
       </header>
 
       <div className="filters">
-        <div className="chips" role="radiogroup" aria-label={t("Período")}>
+        <div className="chips ticket-row" role="radiogroup" aria-label={t("Período")}>
           {PRESETS.map((option) => (
             <button key={option.value} type="button" role="radio" aria-checked={preset === option.value}
-              className="chip" onClick={() => setPreset(option.value)}>{t(option.label)}</button>
+              className="ticket quiet chip" onClick={() => setPreset(option.value)}>{t(option.label)}</button>
           ))}
         </div>
         {preset === "custom" && (
           <>
-            <label className="field-label">{t("de")} <input type="date" className="field" value={custom[0]} onChange={(event) => setCustom([event.target.value, custom[1]])} /></label>
-            <label className="field-label">{t("a")} <input type="date" className="field" value={custom[1]} onChange={(event) => setCustom([custom[0], event.target.value])} /></label>
+            <span className="field-label">{t("de")} <DateField label={t("de")} value={custom[0]} max={custom[1]} onChange={(value) => setCustom([value, custom[1]])} /></span>
+            <span className="field-label">{t("a")} <DateField label={t("a")} value={custom[1]} min={custom[0]} onChange={(value) => setCustom([custom[0], value])} /></span>
           </>
         )}
       </div>

@@ -131,7 +131,7 @@ body[data-state="reading"] .mark-logo { animation: wobble 1.2s ease-in-out infin
 /* pt / en: the chosen one in ink */
 .lang { gap: 2px; }
 .lang button { padding: 0 3px; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-.lang button + button::before { content: "/"; margin-right: 5px; color: var(--line); }
+.lang button + button::before { content: "/"; display: inline-block; margin-right: 5px; color: var(--line); text-decoration: none; } /* inline-block: the underline of the chosen language does not run under the slash */
 .lang button[aria-pressed="true"] { color: var(--ink); font-weight: 500; text-decoration: underline 1.5px var(--stamp); text-underline-offset: 4px; }
 .lang button:not([aria-pressed="true"]):hover { color: var(--stamp); }
 
@@ -147,20 +147,16 @@ body[data-server="down"] .dot, body[data-server="unknown"] .dot, body[data-serve
   background: transparent; box-shadow: inset 0 0 0 1.5px var(--stamp);
 }
 @media (prefers-reduced-motion: reduce) { .tool { transition: none; } }
-.menu {
-  position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, calc(100vw - 2 * var(--gutter)));
-  margin: 0; padding: 6px 0; list-style: none;
-  background: var(--slip); border: 1.5px solid var(--ink); box-shadow: var(--shadow);
-}
-.menu li button {
-  display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; text-align: left;
-  padding: 10px 14px;
-}
-.menu li button:hover:not(:disabled), .menu li button:focus-visible { background: var(--paper-deep); outline: none; }
-.menu .name { font: 400 22px/1.1 var(--serif); }
-.menu .tag { align-self: center; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--stamp); }
-.menu .note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
-.menu .foot { padding: 8px 14px 4px; border-top: 1px dashed var(--line); margin-top: 4px; font-size: 11px; color: var(--muted); }
+/* the models: the same strip of receipt paper as the other lists (views.css, "a list to choose from") */
+.select-pop.model-pop { left: auto; right: 0; width: min(340px, calc(100vw - 2 * var(--gutter))); }
+.select-option.model-option { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; align-items: center; }
+.model-name { font: 400 22px/1.1 var(--serif); }
+.model-state { display: inline-flex; align-items: center; gap: 8px; }
+.model-state .tag { font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--stamp); }
+.model-note { grid-column: 1 / -1; font: 400 11.5px/1.3 var(--mono); color: var(--muted); }
+.select-option.model-option:disabled { opacity: .5; cursor: default; }
+.select-option.model-option:disabled:hover { background: none; padding-left: 14px; }
+.select-foot { margin: 0; padding: 10px 14px 4px; border-top: 1.5px dashed var(--line); font: 400 10.5px/1.4 var(--mono); color: var(--muted); }
 
 /* ---------- desk ---------- */
 .desk {

@@ -2,23 +2,25 @@
 // The filters live in the URL (/historico?category=casa&date_from=...), so the
 // spending view can link straight to "what made up this bar".
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useArchive } from "../../context/Archive";
 import * as api from "../../lib/api";
 import { dayLabel, euro } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { HistoryFilters, ReadingsPage } from "../../lib/types";
 import { CATEGORIES, CategoryIcon, TicketIcon } from "../icons";
+import { DateField } from "../DateField";
+import { Select } from "../Select";
 import { TicketFace, TotalTicket } from "../Ticket";
 import { Spike } from "./Spike";
 import { usePageState } from "./usePageState";
 
 const SORTS: { value: string; label: string }[] = [
-  { value: "date:desc", label: "data da fatura, recentes primeiro" },
-  { value: "date:asc", label: "data da fatura, antigas primeiro" },
-  { value: "total:desc", label: "valor, maiores primeiro" },
-  { value: "company:asc", label: "emitente, A a Z" },
-  { value: "read_at:desc", label: "lidas recentemente" },
+  { value: "date:desc", label: "Data · mais recentes" },
+  { value: "date:asc", label: "Data · mais antigas" },
+  { value: "total:desc", label: "Valor · maior primeiro" },
+  { value: "company:asc", label: "Emitente · A a Z" },
+  { value: "read_at:desc", label: "Lidas há pouco" },
 ];
 const PAGE = 50;
 
@@ -27,6 +29,9 @@ export function HistoryPage() {
   const t = useT();
   const { version } = useArchive();
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  // Opened from the spending page (a day, a category, a month...): a way back to it.
+  const fromSpending = params.get("from") === "despesas";
   const [page, setPage] = useState<ReadingsPage | null>(null);
   const [limit, setLimit] = useState(PAGE);
   const [error, setError] = useState("");
@@ -67,6 +72,16 @@ export function HistoryPage() {
   return (
     <main className="page with-spike">
       <div className="history-main">
+      {fromSpending && (
+        <div className="ticket-row back-row">
+          <button type="button" className="ticket quiet" onClick={() => {
+            // One step back when this tab came from the spending page; else to it.
+            if (sessionStorage.getItem("talao.from-spending")) { sessionStorage.removeItem("talao.from-spending"); navigate(-1); } else navigate("/despesas");
+          }}>
+            <TicketIcon name="back" />{t("voltar às despesas")}
+          </button>
+        </div>
+      )}
       <header className="page-head">
         <h1>{t("Histórico")}</h1>
         {page ? <TotalTicket count={page.total} total={euro(page.sum)}
@@ -77,19 +92,18 @@ export function HistoryPage() {
       <div className="filters" role="search">
         <input type="search" className="field grow" placeholder={t("procurar emitente, NIF, artigo…")} value={search}
           onChange={(event) => setSearch(event.target.value)} aria-label={t("Procurar")} />
-        <select className="field" value={filters.category} onChange={(event) => set("category", event.target.value)} aria-label={t("Categoria")}>
-          <option value="">{t("todas as categorias")}</option>
-          {CATEGORIES.map((category) => <option key={category} value={category}>{t(category)}</option>)}
-          <option value="sem categoria">{t("sem categoria")}</option>
-        </select>
-        <label className="field-label">{t("de")} <input type="date" className="field" value={filters.date_from} onChange={(event) => set("date_from", event.target.value)} /></label>
-        <label className="field-label">{t("a")} <input type="date" className="field" value={filters.date_to} onChange={(event) => set("date_to", event.target.value)} /></label>
-        <select className="field" value={`${filters.sort}:${filters.order}`} onChange={(event) => set("sort", event.target.value)} aria-label={t("Ordenar")}>
-          {SORTS.map((sort) => <option key={sort.value} value={sort.value}>{t(sort.label)}</option>)}
-        </select>
+        <Select title={t("Categoria")} value={filters.category ?? ""} onChange={(value) => set("category", value)} choices={[
+          { value: "", label: t("todas as categorias"), icon: <TicketIcon name="all" /> },
+          ...CATEGORIES.map((category) => ({ value: category, label: t(category), icon: <CategoryIcon name={category} /> })),
+          { value: "sem categoria", label: t("sem categoria"), icon: <TicketIcon name="none" /> },
+        ]} />
+        <span className="field-label">{t("de")} <DateField label={t("de")} value={filters.date_from ?? ""} max={filters.date_to} onChange={(value) => set("date_from", value)} /></span>
+        <span className="field-label">{t("a")} <DateField label={t("a")} value={filters.date_to ?? ""} min={filters.date_from} onChange={(value) => set("date_to", value)} /></span>
+        <Select title={t("Ordenar por")} prefix={t("Ordenar:")} icon={<TicketIcon name="sort" />} value={`${filters.sort}:${filters.order}`} onChange={(value) => set("sort", value)}
+          choices={SORTS.map((sort) => ({ value: sort.value, label: t(sort.label) }))} />
         {filtered && (
           <span className="ticket-row inline">
-            <button type="button" className="ticket quiet" onClick={() => { setSearch(""); setParams({}, { replace: true }); }}>
+            <button type="button" className="ticket quiet" onClick={() => { setSearch(""); setParams(fromSpending ? { from: "despesas" } : {}, { replace: true }); }}>
               <TicketIcon name="close" />{t("limpar filtros")}
             </button>
           </span>
@@ -141,7 +155,7 @@ export function HistoryPage() {
         </div>
       )}
       </div>
-      <Spike />
+      <Spike readings={page?.readings ?? []} total={page?.total ?? 0} filtered={filtered} loading={!page} />
     </main>
   );
 }

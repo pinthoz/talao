@@ -31,11 +31,13 @@ export function BatchPage() {
   }, [add]);
 
   const done = jobs.filter((job) => job.state === "done");
+  const repeated = done.filter((job) => job.duplicate).length;
   const failed = jobs.filter((job) => job.state === "error").length;
   const waiting = jobs.filter((job) => job.state === "waiting").length;
-  const total = done.reduce((sum, job) => sum + amountOf(job.reading?.fields.total ?? ""), 0);
+  // An invoice that was already in the history is not counted again.
+  const total = done.reduce((sum, job) => sum + (job.duplicate ? 0 : amountOf(job.reading?.fields.total ?? "")), 0);
   // Every photo given, in order, read or not (the file says which).
-  const csvRows = () => jobs.map((job) => ({ file: job.file.name, state: t(STATE_LABEL[job.state]), reading: job.reading, error: job.error }));
+  const csvRows = () => jobs.map((job) => ({ file: job.file.name, state: job.duplicate ? t("repetida") : t(STATE_LABEL[job.state]), reading: job.reading, error: job.error }));
   const itemCount = done.reduce((sum, job) => sum + (job.reading?.items?.length ?? 0), 0);
   const withItems = itemCount > 0;
 
@@ -62,7 +64,7 @@ export function BatchPage() {
         <>
           <div className="batch-summary">
             <p>
-              <b>{done.length}</b> {t("de {n} lidas", { n: jobs.length })}{failed ? <> · <span className="err">{t("{n} com erro", { n: failed })}</span></> : null}
+              <b>{done.length}</b> {t("de {n} lidas", { n: jobs.length })}{failed ? <> · <span className="err">{t("{n} com erro", { n: failed })}</span></> : null}{repeated ? <> · {t("{n} já estavam no histórico", { n: repeated })}</> : null}
               {done.length > 0 && <> · {t("total")} <b>{euro(total)}</b></>}
             </p>
           </div>
@@ -97,7 +99,7 @@ export function BatchPage() {
               const row = (
                 <>
                   {reading?.thumb ? <img src={reading.thumb} alt="" /> : <span className="thumb-blank" />}
-                  <span className={`job-state ${job.state}`}>{t(STATE_LABEL[job.state])}{job.seconds ? ` · ${seconds(job.seconds)}` : ""}</span>
+                  <span className={`job-state ${job.state}`}>{job.duplicate ? t("repetida") : t(STATE_LABEL[job.state])}{job.seconds ? ` · ${seconds(job.seconds)}` : ""}</span>
                   <span className="ledger-who">
                     <b>{reading?.fields.company || job.file.name}</b>
                     <small>{job.error ?? (reading ? job.file.name : `${Math.round(job.file.size / 1024)} KB`)}</small>
