@@ -9,7 +9,7 @@ import { downloadBatchCsv } from "../../lib/exports";
 import { euro, seconds } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { CategoryIcon, TicketIcon, UploadIcon } from "../icons";
-import { TicketFace } from "../Ticket";
+import { CouponStrip, TicketFace } from "../Ticket";
 import { usePageState } from "./usePageState";
 
 const STATE_LABEL: Record<JobState, string> = { waiting: "à espera", reading: "a ler…", done: "lida", error: "erro" };
@@ -43,7 +43,11 @@ export function BatchPage() {
     <main className="page batch">
       <header className="page-head">
         <h1>{t("Ler em lote")}</h1>
-        <p className="page-sub">{t("Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.")}</p>
+        <CouponStrip label={t("Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.")} coupons={[
+          { icon: "photos", title: t("várias fotos"), hint: t("de uma vez") },
+          { mark: "4×", title: t("quatro a quatro"), hint: t("lidas ao mesmo tempo") },
+          { icon: "history", title: t("no histórico"), hint: t("ficam guardadas") },
+        ]} />
       </header>
 
       <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/jpeg,image/png,image/webp"

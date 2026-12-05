@@ -72,6 +72,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(categories, {"transportes": 50.0, "alimentação": 4.8, "casa": 3.2, NO_CATEGORY: 2.0})
         months = {row["month"]: row["total"] for row in stats["by_month"]}
         self.assertEqual(months["2026-11"], 8.0)
+        days = {row["day"]: (row["total"], row["count"]) for row in stats["by_day"]}
+        self.assertEqual(days["2026-11-03"], (8.0, 1))
+        self.assertEqual([row["day"] for row in stats["by_day"]], sorted(days))
         self.assertEqual(stats["top_companies"][0]["company"], "bp")
         self.assertEqual(self.store.stats(date_from="2026-12-01")["total"], 52.0)  # b, and c read on 2026-12-01
 

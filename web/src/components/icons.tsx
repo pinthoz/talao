@@ -66,6 +66,7 @@ const TICKET_PATHS = {
   logout: '<path d="M10 5H5.5v14H10"/><path d="M10 12h10M16.5 8.5 20 12l-3.5 3.5"/>',
   user: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c.8-3.4 3.6-5.5 7-5.5s6.2 2.1 7 5.5"/>',
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+  photos: '<rect x="7.5" y="4.5" width="12" height="12" rx="1.5"/><path d="M4.5 8v11.5H16"/><path d="m9.5 14 3-3.5 2 2.2 1.5-1.4 2 2.7"/>',
 };
 
 export type TicketIconName = keyof typeof TICKET_PATHS;

@@ -132,6 +132,10 @@ const EN: Record<string, string> = {
   "categoria do artigo": "item category", "{n} fotos": "{n} photos", "{n} artigos": "{n} items", "{n} guardadas": "{n} saved",
   "uma linha por fatura": "one row per invoice", "uma linha por artigo": "one row per item", "faltam {n}": "{n} more",
   "mostrar mais": "show more", "exportar tudo": "export everything", "ligado": "on",
+  "fatura": "invoice", "encontrada": "found", "encontradas": "found", "fechar": "close", "clica num mês para o abrir": "click a month to open it", "dia mais caro": "dearest day", "média por dia com compras": "average per day with purchases", "dias com compras": "days with purchases", "de {n}": "of {n}",
+  "dia": "day", "dias": "days", "mês": "month", "meses": "months", "ano": "year", "anos": "years",
+  "várias fotos": "many photos", "de uma vez": "at once", "quatro a quatro": "four by four",
+  "lidas ao mesmo tempo": "read side by side", "no histórico": "in the history", "ficam guardadas": "kept there",
   "O servidor do modelo não está a correr: escolhe um modelo no menu de cima.": "The model server is not running: pick a model in the menu at the top.",
   // spending
   "este mês": "this month", "mês passado": "last month", "3 meses": "3 months", "este ano": "this year", "tudo": "all",

@@ -180,6 +180,7 @@ export async function stats(userId: string, dateFrom = "", dateTo = ""): Promise
   let iva = 0;
   const byCategory = new Map<string, [number, number]>();
   const byMonth = new Map<string, [number, number]>();
+  const byDay = new Map<string, [number, number]>();
   const byCompany = new Map<string, [number, number]>();
   const bump = (table: Map<string, [number, number]>, key: string, value: number, count = 1) => {
     const entry = table.get(key) ?? [0, 0];
@@ -195,6 +196,7 @@ export async function stats(userId: string, dateFrom = "", dateTo = ""): Promise
     const day = isoDate(reading.fields.date) ?? reading.when.slice(0, 10);
     days.push(day);
     bump(byMonth, day.slice(0, 7), value);
+    bump(byDay, day, value);
     bump(byCompany, reading.fields.company.trim() || "sem emitente", value);
     const split = splitByCategory(reading, value);
     split.forEach(([category, part]) => bump(byCategory, category, part, 0));
@@ -213,6 +215,7 @@ export async function stats(userId: string, dateFrom = "", dateTo = ""): Promise
     last_date: days[days.length - 1] ?? null,
     by_category: rows(byCategory, "category").sort((a, b) => b.total - a.total),
     by_month: rows(byMonth, "month").sort((a, b) => a.month.localeCompare(b.month)),
+    by_day: rows(byDay, "day").sort((a, b) => a.day.localeCompare(b.day)),
     top_companies: rows(byCompany, "company").sort((a, b) => b.total - a.total).slice(0, 10),
   };
 }

@@ -211,6 +211,7 @@ class Store:
         total = iva = 0.0
         by_category: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])  # amount, receipts
         by_month: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+        by_day: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
         by_company: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
         days: list[str] = []
         for reading in readings:
@@ -221,6 +222,8 @@ class Store:
             days.append(day)
             by_month[day[:7]][0] += value
             by_month[day[:7]][1] += 1
+            by_day[day][0] += value
+            by_day[day][1] += 1
             company = reading["fields"]["company"].strip() or "sem emitente"
             by_company[company][0] += value
             by_company[company][1] += 1
@@ -243,6 +246,7 @@ class Store:
             "last_date": max(days) if days else None,
             "by_category": sorted(rows(by_category, "category"), key=lambda row: -row["total"]),
             "by_month": months,
+            "by_day": sorted(rows(by_day, "day"), key=lambda row: row["day"]),
             "top_companies": sorted(rows(by_company, "company"), key=lambda row: -row["total"])[:10],
         }
 

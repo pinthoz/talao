@@ -266,6 +266,73 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .ticket.quiet:hover .ticket-icon { transform: none; }
 .ticket.quiet:focus-visible { color: var(--stamp); text-decoration: underline; text-underline-offset: 3px; }
 .ticket.quiet.danger { color: var(--stamp); }
+/* tickets that show, not do: the figures next to a page's title (Ticket.tsx) */
+.ticket.static { cursor: default; margin: 0; align-items: center; }
+.ticket.static:hover { transform: rotate(var(--tilt)); }
+.ticket.static:hover .ticket-icon { transform: none; }
+.head-ticket { align-self: center; }
+.ticket-stub.figure { display: grid; justify-items: center; gap: 4px; padding: 10px 14px 10px 21px; }
+.figure b { font: 400 36px/.85 var(--serif); color: var(--stamp); }
+.figure small, .ticket-date small, .ticket-total small {
+  font: 500 9px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted);
+}
+/* a period: two tear-off calendar leaves, from and to (Ticket.tsx) */
+.calendar-range { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; }
+.cal-leaf {
+  position: relative; display: grid; justify-items: center; min-width: 108px; background: var(--slip); color: var(--ink);
+  --tilt: -2deg; transform: rotate(var(--tilt)); transition: transform .35s cubic-bezier(.2, 1.4, .4, 1);
+}
+.cal-between + .cal-leaf { --tilt: 1.6deg; }
+.cal-leaf:hover { transform: rotate(0deg) translateY(-3px); }
+.cal-leaf::after { /* torn off the pad, as on the printed slip */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -11px; height: 14px; background: var(--slip);
+  -webkit-mask: var(--tear-down) 0 0 / 12px 14px repeat-x; mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
+}
+.cal-band {
+  position: relative; display: grid; place-items: center; width: 100%; padding: 9px 10px 7px;
+  background: var(--stamp); color: var(--stamp-ink); font: 600 10.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase;
+}
+.cal-band i { /* the binding holes */
+  position: absolute; top: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--paper);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
+}
+.cal-band i:nth-of-type(1) { left: 20%; }
+.cal-band i:nth-of-type(2) { right: 20%; }
+.cal-band b { font-weight: 600; white-space: nowrap; }
+.cal-day { display: grid; justify-items: center; gap: 2px; padding: 8px 14px 0; }
+.cal-day small { font: 500 9px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.cal-day b { font: italic 400 50px/.9 var(--serif); letter-spacing: -.02em; }
+.cal-week { padding: 4px 14px 9px; font: 400 10.5px/1 var(--mono); color: var(--ink-soft); }
+.cal-between { display: grid; justify-items: center; gap: 3px; padding: 0 4px; align-self: center; }
+.cal-between b { font: 400 30px/.9 var(--serif); color: var(--stamp); }
+.cal-between small { font: 500 9px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.cal-between i { position: relative; width: 38px; margin-top: 5px; border-top: 1.5px dashed var(--line); }
+.cal-between i::after { content: ""; position: absolute; right: -2px; top: -5.5px; border: 5px solid transparent; border-left: 7px solid var(--stamp); border-right: 0; }
+@media (max-width: 600px) {
+  .cal-leaf { min-width: 92px; } .cal-day b { font-size: 42px; } .cal-between i { width: 22px; }
+}
+/* a count and its total, the total double-underlined as on a till receipt */
+.total-ticket { --tilt: 1deg; }
+.ticket-total { display: grid; justify-items: start; gap: 5px; padding: 10px 24px 12px 14px; }
+.ticket-total b { font: 400 34px/1 var(--serif); letter-spacing: -.01em; white-space: nowrap; border-bottom: 3px double var(--ink); padding-bottom: 2px; }
+/* steps as tear-off coupons */
+.ticket.coupon-strip { --tilt: -.8deg; align-items: stretch; }
+.coupon { display: flex; align-items: center; gap: 10px; padding: 10px 18px 10px 14px; }
+.coupon:nth-child(2) { padding-left: 21px; }
+.coupon:last-child { padding-right: 24px; }
+.coupon + .coupon { border-left: 1.5px dashed var(--line); }
+.ticket.static .coupon:hover .ticket-icon { transform: rotate(-12deg) scale(1.15); }
+.coupon:hover b { color: var(--stamp); }
+.coupon b { transition: color .15s; }
+.coupon b { display: block; font: italic 400 19px/1 var(--serif); white-space: nowrap; }
+.coupon small { display: block; margin-top: 4px; font: 400 10.5px/1 var(--mono); color: var(--muted); white-space: nowrap; }
+.ticket-icon.mark { display: grid; place-items: center; flex: none; font: 600 11.5px/1 var(--mono); letter-spacing: -.02em; }
+@media (max-width: 600px) {
+  .ticket.coupon-strip { flex-direction: column; }
+  .coupon + .coupon { border-left: 0; border-top: 1.5px dashed var(--line); }
+  .coupon, .coupon:nth-child(2), .coupon:last-child { padding: 9px 22px 9px 20px; }
+  .ticket-date b, .figure b, .ticket-total b { font-size: 30px; }
+}
 @media (prefers-reduced-motion: reduce) { .ticket, .ticket-icon { transition: none; } }
 .job-state { font-size: 12px; color: var(--muted); }
 .job-state.reading { color: var(--stamp); }
@@ -483,3 +550,40 @@ a.ledger-row:hover { background: var(--paper-deep); }
 #root, body:has(> .site-foot) { min-height: 100vh; display: flex; flex-direction: column; }
 #root > *, body:has(> .site-foot) > * { width: 100%; flex-shrink: 0; }
 .site-foot { margin-top: auto; }
+
+/* ---------- a single month, as a calendar (SpendingPage's MonthCalendar) ---------- */
+.calendar-panel .month-calendar, .month-open .month-calendar { display: grid; grid-template-columns: minmax(300px, 460px) 1fr; gap: 20px 56px; align-items: start; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.cal-head { text-align: center; font: 500 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding-bottom: 4px; }
+.cal-cell {
+  position: relative; display: grid; align-content: space-between; aspect-ratio: 1; padding: 5px 6px; min-width: 0; text-align: left;
+  border: 1.5px dashed var(--line); background: transparent; color: var(--muted);
+}
+.cal-cell b { font: 500 11px/1 var(--mono); }
+.cal-cell small { font: 500 9.5px/1 var(--mono); white-space: nowrap; }
+.cal-cell.spent {
+  border: 1.5px solid transparent; color: var(--ink); cursor: pointer;
+  background: color-mix(in srgb, var(--stamp) calc(var(--level) * 46%), var(--slip));
+  transition: transform .25s cubic-bezier(.2, 1.5, .4, 1);
+}
+.cal-cell.spent.top { background: var(--stamp); color: var(--stamp-ink); }
+.cal-cell.spent:hover, .cal-cell.spent:focus-visible { transform: translateY(-3px) rotate(-1.5deg); outline: none; box-shadow: var(--shadow); z-index: 1; }
+.cal-cell.spent:focus-visible { border-color: var(--ink); }
+.cal-facts { display: grid; gap: 18px; margin: 0; align-content: center; }
+.cal-facts div { display: grid; gap: 6px; padding-bottom: 14px; border-bottom: 1px dashed var(--line); }
+.cal-facts div:last-child { border-bottom: 0; }
+.cal-facts dt { font: 500 9.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.cal-facts dd { margin: 0; font: 400 34px/1 var(--serif); letter-spacing: -.01em; }
+.cal-facts dd small { margin-left: 10px; font: 500 12px/1 var(--mono); letter-spacing: 0; color: var(--stamp); }
+@media (max-width: 760px) { .calendar-panel .month-calendar, .month-open .month-calendar { grid-template-columns: 1fr; } .cal-cell { padding: 3px 4px; } .cal-cell small { font-size: 8.5px; } }
+
+/* a month opened under the bars (SpendingPage) */
+.vbar.open .vbar-label { color: var(--stamp); font-weight: 600; }
+.vbar.open .vbar-track i { background: var(--stamp); }
+.vbar.open .vbar-track { border-bottom-color: var(--stamp); }
+.bars-hint { margin: 14px 0 0; text-align: center; }
+.month-open { margin-top: 22px; padding-top: 18px; border-top: 1.5px dashed var(--line); animation: month-open .35s cubic-bezier(.2, 1.2, .4, 1); }
+.month-open-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.month-open-head h3 { margin: 0; font: italic 400 26px/1 var(--serif); }
+@keyframes month-open { from { opacity: 0; transform: translateY(-10px); } }
+@media (prefers-reduced-motion: reduce) { .month-open { animation: none; } }

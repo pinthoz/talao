@@ -82,6 +82,7 @@ export interface Stats {
   last_date: string | null;
   by_category: { category: string; total: number; count: number }[];
   by_month: { month: string; total: number; count: number }[];
+  by_day: { day: string; total: number; count: number }[];
   top_companies: { company: string; total: number; count: number }[];
 }
 

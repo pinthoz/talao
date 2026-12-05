@@ -9,7 +9,7 @@ import { dayLabel, euro } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { HistoryFilters, ReadingsPage } from "../../lib/types";
 import { CATEGORIES, CategoryIcon, TicketIcon } from "../icons";
-import { TicketFace } from "../Ticket";
+import { TicketFace, TotalTicket } from "../Ticket";
 import { Spike } from "./Spike";
 import { usePageState } from "./usePageState";
 
@@ -69,9 +69,9 @@ export function HistoryPage() {
       <div className="history-main">
       <header className="page-head">
         <h1>{t("Histórico")}</h1>
-        <p className="page-sub">
-          {page ? <>{t(page.total === 1 ? "{n} fatura" : "{n} faturas", { n: page.total })}{filtered ? t(page.total === 1 ? " encontrada" : " encontradas") : ""} · <b>{euro(page.sum)}</b></> : "…"}
-        </p>
+        {page ? <TotalTicket count={page.total} total={euro(page.sum)}
+            label={filtered ? t(page.total === 1 ? "encontrada" : "encontradas") : t(page.total === 1 ? "fatura" : "faturas")} />
+          : <p className="page-sub">…</p>}
       </header>
 
       <div className="filters" role="search">
