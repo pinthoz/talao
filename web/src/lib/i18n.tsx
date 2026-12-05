@@ -123,10 +123,15 @@ const EN: Record<string, string> = {
   "emitente desconhecido": "an unknown seller", "Fatura apagada": "Invoice deleted",
   // batch
   "à espera": "waiting", "a ler…": "reading…", "lida": "read", "erro": "error", "Ler em lote": "Read in batch",
-  "Várias fotos de uma vez: são lidas uma a uma e ficam no histórico.": "Several photos at once: they are read one by one and kept in the history.",
+  "Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.": "Several photos at once: they are read four at a time and kept in the history.",
   "Larga aqui as fotos": "Drop the photos here", "escolhe várias": "choose several", "JPG, PNG ou WebP": "JPG, PNG or WebP",
-  "de {n} lidas": "of {n} read", "{n} com erro": "{n} with errors", "parar depois desta": "stop after this one",
+  "de {n} lidas": "of {n} read", "{n} com erro": "{n} with errors", "parar depois destas": "stop after these",
   "continuar": "continue", "limpar a lista": "clear the list", "ver no histórico": "see in the history",
+  "Uma linha por foto, com as que ainda não foram lidas ou deram erro": "One row per photo, including those not read yet or that failed",
+  "Uma linha por artigo": "One row per item", "nif emitente": "seller tax id", "ficheiro": "file", "estado": "state",
+  "categoria do artigo": "item category", "{n} fotos": "{n} photos", "{n} artigos": "{n} items", "{n} guardadas": "{n} saved",
+  "uma linha por fatura": "one row per invoice", "uma linha por artigo": "one row per item", "faltam {n}": "{n} more",
+  "mostrar mais": "show more", "exportar tudo": "export everything", "ligado": "on",
   "O servidor do modelo não está a correr: escolhe um modelo no menu de cima.": "The model server is not running: pick a model in the menu at the top.",
   // spending
   "este mês": "this month", "mês passado": "last month", "3 meses": "3 months", "este ano": "this year", "tudo": "all",

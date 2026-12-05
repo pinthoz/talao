@@ -8,7 +8,8 @@ import * as api from "../../lib/api";
 import { dayLabel, euro } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { HistoryFilters, ReadingsPage } from "../../lib/types";
-import { CATEGORIES, CategoryIcon } from "../icons";
+import { CATEGORIES, CategoryIcon, TicketIcon } from "../icons";
+import { TicketFace } from "../Ticket";
 import { Spike } from "./Spike";
 import { usePageState } from "./usePageState";
 
@@ -86,12 +87,23 @@ export function HistoryPage() {
         <select className="field" value={`${filters.sort}:${filters.order}`} onChange={(event) => set("sort", event.target.value)} aria-label={t("Ordenar")}>
           {SORTS.map((sort) => <option key={sort.value} value={sort.value}>{t(sort.label)}</option>)}
         </select>
-        {filtered && <button type="button" className="link-button" onClick={() => { setSearch(""); setParams({}, { replace: true }); }}>{t("limpar filtros")}</button>}
+        {filtered && (
+          <span className="ticket-row inline">
+            <button type="button" className="ticket quiet" onClick={() => { setSearch(""); setParams({}, { replace: true }); }}>
+              <TicketIcon name="close" />{t("limpar filtros")}
+            </button>
+          </span>
+        )}
       </div>
 
-      <div className="page-tools">
-        <a className="link-button" href={api.exportUrl("csv", filters)}>{t("exportar csv")}</a>
-        <a className="link-button" href={api.exportUrl("items", filters)}>{t("csv com artigos")}</a>
+      {/* The same filters as the list: one row per invoice, or one per item line. */}
+      <div className="ticket-row history-exports">
+        <a className="ticket hot" href={api.exportUrl("csv", filters)}>
+          <TicketFace icon="download" kicker={t("uma linha por fatura")}>{t("exportar csv")}</TicketFace>
+        </a>
+        <a className="ticket" href={api.exportUrl("items", filters)}>
+          <TicketFace icon="lines" kicker={t("uma linha por artigo")}>{t("csv com artigos")}</TicketFace>
+        </a>
       </div>
 
       {error && <p className="err">{error}</p>}
@@ -122,7 +134,11 @@ export function HistoryPage() {
         </ol>
       )}
       {page && page.readings.length < page.total && (
-        <button type="button" className="more" onClick={() => setLimit((l) => l + PAGE)}>{t("mostrar mais ({n})", { n: page.total - page.readings.length })}</button>
+        <div className="ticket-row center">
+          <button type="button" className="ticket" onClick={() => setLimit((l) => l + PAGE)}>
+            <TicketFace icon="more" kicker={t("faltam {n}", { n: page.total - page.readings.length })}>{t("mostrar mais")}</TicketFace>
+          </button>
+        </div>
       )}
       </div>
       <Spike />

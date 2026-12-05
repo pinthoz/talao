@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useBatch } from "../context/Batch";
 import { useSettings } from "../context/Settings";
 import { LangSwitch, useT } from "../lib/i18n";
-import { SoundIcon } from "./icons";
+import { SoundIcon, TicketIcon } from "./icons";
 import { ModelMenu } from "./ModelMenu";
 
 const VIEWS = [
@@ -23,10 +23,12 @@ function AccountButton() {
   return (
     <div className="account tool">
       <b title={account.email}>{account.name || account.email}</b>
-      <button type="button" className="link-button" onClick={async () => {
-        await authClient.signOut();
-        window.location.assign("/entrar");
-      }}>{t("sair")}</button>
+      <span className="ticket-row inline">
+        <button type="button" className="ticket quiet" onClick={async () => {
+          await authClient.signOut();
+          window.location.assign("/entrar");
+        }}><TicketIcon name="logout" />{t("sair")}</button>
+      </span>
     </div>
   );
 }

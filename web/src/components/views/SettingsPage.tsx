@@ -7,6 +7,8 @@ import { useToast } from "../../context/Toasts";
 import * as api from "../../lib/api";
 import { useT } from "../../lib/i18n";
 import type { Health, Storage } from "../../lib/types";
+import { TicketIcon } from "../icons";
+import { TicketFace, TicketToggle } from "../Ticket";
 import { usePageState } from "./usePageState";
 
 const size = (bytes: number) =>
@@ -34,14 +36,12 @@ export function SettingsPage() {
 
       <section className="panel">
         <h2>{t("leitura")}</h2>
-        <label className="setting">
-          <input type="checkbox" checked={items} onChange={(event) => setItems(event.target.checked)} />
-          <span><b>{t("ler os artigos")}</b><small>{t("as linhas compradas, com categoria; mais 5 a 10 s por fatura")}</small></span>
-        </label>
-        <label className="setting">
-          <input type="checkbox" checked={sound} onChange={toggleSound} />
-          <span><b>{t("som da impressora")}</b><small>{t("impressão, rasgão, carimbo e o bip do leitor")}</small></span>
-        </label>
+        <div className="ticket-row stack">
+          <TicketToggle icon="lines" title={t("ler os artigos")} hint={t("as linhas compradas, com categoria; mais 5 a 10 s por fatura")}
+            checked={items} onChange={setItems} />
+          <TicketToggle icon="sound" title={t("som da impressora")} hint={t("impressão, rasgão, carimbo e o bip do leitor")}
+            checked={sound} onChange={toggleSound} />
+        </div>
       </section>
 
       <section className="panel">
@@ -53,8 +53,10 @@ export function SettingsPage() {
               <li key={model.id}>
                 <span><b>{model.name}</b><small>{t(model.note)}</small></span>
                 {serving ? <span className="tag">{t("a servir")}</span>
-                  : <button type="button" className="link-button" disabled={!model.available || !canSwitch}
-                      onClick={() => void switchTo(model.id)}>{model.available ? t("usar") : t("em falta")}</button>}
+                  : <span className="ticket-row inline">
+                      <button type="button" className="ticket quiet" disabled={!model.available || !canSwitch}
+                        onClick={() => void switchTo(model.id)}><TicketIcon name="swap" />{model.available ? t("usar") : t("em falta")}</button>
+                    </span>}
               </li>
             );
           })}
@@ -66,15 +68,15 @@ export function SettingsPage() {
         <h2>{t("os teus dados")}</h2>
         <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {size(storage.bytes)} · <code>{storage.path}</code></> : "…"}</p>
         <p className="muted small">{t("Ficam só neste computador. As fotos guardadas são a versão endireitada, com cerca de 1600 px.")}</p>
-        <div className="page-tools">
-          <a className="link-button" href={api.exportUrl("json")}>{t("exportar tudo (json)")}</a>
-          <a className="link-button" href={api.exportUrl("csv")}>{t("faturas (csv)")}</a>
-          <a className="link-button" href={api.exportUrl("items")}>{t("artigos (csv)")}</a>
-          <button type="button" className="link-button danger" disabled={!storage?.readings} onClick={async () => {
+        <div className="ticket-row">
+          <a className="ticket hot" href={api.exportUrl("json")}><TicketFace icon="json" kicker="json">{t("exportar tudo")}</TicketFace></a>
+          <a className="ticket" href={api.exportUrl("csv")}><TicketFace icon="download" kicker="csv">{t("faturas")}</TicketFace></a>
+          <a className="ticket" href={api.exportUrl("items")}><TicketFace icon="lines" kicker="csv">{t("artigos")}</TicketFace></a>
+          <button type="button" className="ticket quiet danger" disabled={!storage?.readings} onClick={async () => {
             if (!storage || !window.confirm(t("Apagar as {n} faturas do histórico, com as fotos? Não dá para desfazer.", { n: storage.readings }))) return;
             await clear();
             toast(t("Histórico apagado"));
-          }}>{t("apagar o histórico")}</button>
+          }}><TicketIcon name="clear" />{t("apagar o histórico")}</button>
         </div>
       </section>
 
@@ -82,9 +84,9 @@ export function SettingsPage() {
         <h2>{t("api")}</h2>
         <p>{t("Outras apps podem ler faturas com")} <code>POST {origin}/v1/extract</code>{health?.api_key_required ? t(" (com a chave de API)") : ""}.</p>
         <pre className="code">curl.exe -F "image=@fatura.jpg" {origin}/v1/extract</pre>
-        <div className="page-tools">
-          <a className="link-button" href="/docs" target="_blank" rel="noreferrer">{t("documentação interativa")}</a>
-          <a className="link-button" href="/v1/openapi.json" target="_blank" rel="noreferrer">openapi.json</a>
+        <div className="ticket-row">
+          <a className="ticket" href="/docs" target="_blank" rel="noreferrer"><TicketFace icon="book" kicker="api">{t("documentação interativa")}</TicketFace></a>
+          <a className="ticket" href="/v1/openapi.json" target="_blank" rel="noreferrer"><TicketFace icon="code" kicker="api">openapi.json</TicketFace></a>
         </div>
         <p className="muted small">{t("versão {v}", { v: health?.api_version ?? "?" })} · {t("servidor do modelo")} {health?.model_server === "up" ? t("a servir {name}", { name: health.served_model ?? "?" }) : t("parado")}</p>
       </section>

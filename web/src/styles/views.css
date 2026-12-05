@@ -99,13 +99,10 @@
 .small { font-size: 12px; }
 .err { color: var(--stamp); }
 .empty-note { padding: 40px 0; color: var(--ink-soft); font-size: 15px; }
-.empty-note a, .page a:not(.ledger-row):not(.link-button) { color: var(--ink); text-decoration-color: var(--stamp); text-underline-offset: 3px; }
+.empty-note a:not(.ticket), .page a:not(.ledger-row):not(.ticket) { color: var(--ink); text-decoration-color: var(--stamp); text-underline-offset: 3px; }
 code, .code { font: 400 12.5px/1.6 var(--mono); }
 .code { background: var(--paper-deep); padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; }
 
-.link-button { border-bottom: 1.5px solid var(--ink); padding-bottom: 1px; color: var(--ink); text-decoration: none; font-size: 13px; }
-.link-button:hover:not(:disabled) { border-color: var(--stamp); color: var(--stamp); }
-.link-button.danger { border-color: var(--stamp); color: var(--stamp); }
 
 /* ---------- filters ---------- */
 .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 0 0 16px; }
@@ -138,7 +135,6 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .ledger-cat .cat-icon { width: 16px; height: 16px; color: var(--ink); }
 .ledger-total { text-align: right; font-variant-numeric: tabular-nums; font-size: 15px; }
 .ledger-total i { margin-left: 6px; color: var(--stamp); font-style: normal; font-size: 12px; }
-.more { display: block; margin: 22px auto 0; border-bottom: 1.5px solid var(--ink); font-size: 13px; }
 @media (max-width: 760px) {
   .ledger-row { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 4px 12px; }
   .ledger-row img, .ledger-row .thumb-blank { grid-row: span 2; }
@@ -204,6 +200,73 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .batch-summary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; }
 .batch-summary p { margin: 0 0 14px; font-size: 14px; }
 .batch-summary b { font-weight: 500; }
+.batch-actions { margin: 2px 0 26px; }
+.history-exports { margin: 0 0 24px; }
+/* the queue's controls: smaller stubs, at the end of the row */
+.batch-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+@media (max-width: 600px) { .batch-controls { margin-left: 0; } }
+
+/* ---------- tickets: the app's buttons (components/Ticket.tsx) ----------
+   Small tickets with a round notch on each side, a stub with the icon in a
+   stamp, slightly askew until the pointer straightens them. The shadow is on
+   the row (.ticket-row), since the notches' mask would clip each ticket's own. */
+.ticket-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px 16px;
+  filter: drop-shadow(0 1px 0 rgba(22, 21, 19, .08)) drop-shadow(0 10px 12px rgba(22, 21, 19, .16));
+}
+.ticket-row.inline { display: inline-flex; vertical-align: middle; margin: 0 4px; }
+.ticket-row.center { justify-content: center; margin: 26px 0 0; }
+.ticket {
+  --notch: 6px; --tilt: -1.5deg;
+  display: inline-flex; align-items: stretch; cursor: pointer; text-decoration: none;
+  background: var(--slip); color: var(--ink);
+  -webkit-mask: radial-gradient(circle var(--notch) at 0 50%, #0000 97%, #000) 0 0 / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 50%, #0000 97%, #000) 100% 0 / 51% 100% no-repeat;
+  mask: radial-gradient(circle var(--notch) at 0 50%, #0000 97%, #000) 0 0 / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 50%, #0000 97%, #000) 100% 0 / 51% 100% no-repeat;
+  transform: rotate(var(--tilt));
+  transition: transform .35s cubic-bezier(.2, 1.4, .4, 1), color .15s;
+}
+.ticket-row > .ticket:nth-child(2) { --tilt: 1.2deg; }
+.ticket-row > .ticket:nth-child(3) { --tilt: -.6deg; }
+.ticket-row > .ticket:nth-child(4) { --tilt: .8deg; }
+.ticket:hover:not(:disabled) { transform: rotate(0deg) translateY(-3px); }
+.ticket:active:not(:disabled) { transform: rotate(0deg) scale(.97); }
+.ticket:disabled { opacity: .45; cursor: default; }
+/* on a slip-coloured panel, a slip ticket would vanish: paper instead */
+.panel .ticket:not(.hot), .auth-card .ticket:not(.hot) { background: var(--paper); }
+.ticket-stub { display: grid; place-items: center; padding: 9px 10px 9px 17px; border-right: 1.5px dashed var(--line); }
+.ticket-icon {
+  width: 30px; height: 30px; padding: 6px; border-radius: 50%; background: var(--stamp); color: var(--stamp-ink);
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform .35s cubic-bezier(.2, 1.6, .4, 1);
+}
+.ticket-icon .dot { fill: currentColor; stroke: none; }
+.ticket:hover:not(:disabled) .ticket-icon { transform: rotate(-12deg) scale(1.08); }
+.ticket:focus-visible { outline: none; transform: rotate(0deg) translateY(-3px); }
+.ticket:focus-visible .ticket-icon { box-shadow: 0 0 0 2px var(--slip), 0 0 0 4px var(--ink); }
+.ticket-text {
+  display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 9px 19px 10px 12px;
+  font: italic 400 19px/1 var(--serif); letter-spacing: -.01em; white-space: nowrap;
+}
+.ticket-text small { font: 500 9px/1 var(--mono); font-style: normal; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+/* the main one, in the stamp's colour */
+.ticket.hot { background: var(--stamp); color: var(--stamp-ink); }
+.ticket.hot .ticket-stub { border-color: color-mix(in srgb, var(--stamp-ink) 50%, transparent); }
+.ticket.hot .ticket-icon { background: var(--stamp-ink); color: var(--stamp); }
+.ticket.hot .ticket-text small { color: color-mix(in srgb, var(--stamp-ink) 78%, transparent); }
+.ticket.hot:focus-visible .ticket-icon { box-shadow: 0 0 0 2px var(--stamp), 0 0 0 4px var(--stamp-ink); }
+/* the smaller ones: secondary actions, a line of text with its icon */
+.ticket.quiet {
+  --notch: 4px; --tilt: 0deg; align-items: center; gap: 7px; padding: 8px 14px 8px 12px;
+  font: 500 11.5px/1 var(--mono); letter-spacing: .04em; color: var(--ink-soft);
+}
+.ticket.quiet .ticket-icon { width: 16px; height: 16px; padding: 0; background: none; color: var(--stamp); stroke-width: 2.2; }
+.ticket.quiet:hover:not(:disabled) { color: var(--stamp); transform: translateY(-2px); }
+.ticket.quiet:hover .ticket-icon { transform: none; }
+.ticket.quiet:focus-visible { color: var(--stamp); text-decoration: underline; text-underline-offset: 3px; }
+.ticket.quiet.danger { color: var(--stamp); }
+@media (prefers-reduced-motion: reduce) { .ticket, .ticket-icon { transition: none; } }
 .job-state { font-size: 12px; color: var(--muted); }
 .job-state.reading { color: var(--stamp); }
 .job-state.reading::after { content: "▍"; animation: blink 1s steps(2) infinite; margin-left: 2px; }
@@ -212,11 +275,36 @@ a.ledger-row:hover { background: var(--paper-deep); }
 
 /* ---------- settings ---------- */
 .settings .panel { max-width: 760px; }
-.setting { display: flex; gap: 14px; align-items: flex-start; padding: 10px 0; cursor: pointer; }
-.setting input { margin-top: 4px; accent-color: var(--stamp); width: 16px; height: 16px; }
-.setting span { display: grid; gap: 2px; }
-.setting b { font-weight: 500; }
-.setting small { color: var(--muted); font-size: 12px; }
+/* on/off settings (TicketToggle): a wide ticket per setting, with a rubber stamp
+   that is stamped on, askew and orange, or left as a faint dashed outline */
+.ticket-row.stack { flex-direction: column; align-items: stretch; gap: 12px; }
+.ticket.toggle { --tilt: 0deg; display: grid; grid-template-columns: auto 1fr auto; align-items: center; }
+.ticket-row > .ticket.toggle { --tilt: 0deg; }
+.ticket.toggle:hover { transform: translateY(-2px); }
+.toggle-text { display: grid; gap: 5px; padding: 12px 14px; min-width: 0; }
+.toggle-text b { font: italic 400 22px/1 var(--serif); letter-spacing: -.01em; }
+.toggle-text small { font: 400 11.5px/1.35 var(--mono); color: var(--muted); }
+.ticket.toggle:not(.on) .ticket-icon { background: none; color: var(--muted); box-shadow: inset 0 0 0 1.5px var(--line); }
+.toggle-stamp {
+  margin: 0 24px 0 8px; padding: 7px 10px 6px; border: 2px dashed var(--line); border-radius: 3px;
+  font: 600 10.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); white-space: nowrap;
+  transition: transform .3s cubic-bezier(.2, 1.6, .4, 1);
+}
+.ticket.toggle.on .toggle-stamp {
+  border: 2px solid var(--stamp); color: var(--stamp); background: color-mix(in srgb, var(--stamp) 7%, transparent);
+  transform: rotate(-7deg); animation: stamp-on .32s cubic-bezier(.2, 1.4, .4, 1);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stamp) 25%, transparent);
+}
+@keyframes stamp-on { from { transform: rotate(-16deg) scale(1.7); opacity: 0; } 60% { opacity: 1; } }
+.ticket.toggle:has(input:focus-visible) .toggle-stamp { outline: 2px solid var(--ink); outline-offset: 3px; }
+@media (max-width: 600px) { /* the stamp goes under the text */
+  .ticket.toggle { grid-template-columns: auto 1fr; }
+  .ticket.toggle .ticket-stub { grid-row: span 2; align-self: stretch; }
+  .toggle-text { padding-bottom: 8px; }
+  .toggle-stamp { justify-self: start; margin: 0 0 13px 14px; }
+  .toggle-text b { font-size: 20px; }
+}
+@media (prefers-reduced-motion: reduce) { .ticket.toggle.on .toggle-stamp { animation: none; } }
 .model-list { list-style: none; margin: 0 0 10px; padding: 0; }
 .model-list li { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
 .model-list li > span:first-child { display: grid; gap: 2px; }

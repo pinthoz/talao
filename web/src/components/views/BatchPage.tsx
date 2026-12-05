@@ -1,13 +1,15 @@
-// Reading many photos: drop or pick them; they are read one after another (each
-// reading already uses both of llama-server's slots) and kept in the history.
+// Reading many photos: drop or pick them; they are read four at a time (the
+// queue in context/Batch.tsx says why) and kept in the history.
 // The queue itself lives in context/Batch.tsx, so it survives opening a reading.
 import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useBatch, type JobState } from "../../context/Batch";
 import { useServer } from "../../context/Server";
+import { downloadBatchCsv } from "../../lib/exports";
 import { euro, seconds } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { CategoryIcon, UploadIcon } from "../icons";
+import { CategoryIcon, TicketIcon, UploadIcon } from "../icons";
+import { TicketFace } from "../Ticket";
 import { usePageState } from "./usePageState";
 
 const STATE_LABEL: Record<JobState, string> = { waiting: "à espera", reading: "a ler…", done: "lida", error: "erro" };
@@ -32,12 +34,16 @@ export function BatchPage() {
   const failed = jobs.filter((job) => job.state === "error").length;
   const waiting = jobs.filter((job) => job.state === "waiting").length;
   const total = done.reduce((sum, job) => sum + amountOf(job.reading?.fields.total ?? ""), 0);
+  // Every photo given, in order, read or not (the file says which).
+  const csvRows = () => jobs.map((job) => ({ file: job.file.name, state: t(STATE_LABEL[job.state]), reading: job.reading, error: job.error }));
+  const itemCount = done.reduce((sum, job) => sum + (job.reading?.items?.length ?? 0), 0);
+  const withItems = itemCount > 0;
 
   return (
     <main className="page batch">
       <header className="page-head">
         <h1>{t("Ler em lote")}</h1>
-        <p className="page-sub">{t("Várias fotos de uma vez: são lidas uma a uma e ficam no histórico.")}</p>
+        <p className="page-sub">{t("Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.")}</p>
       </header>
 
       <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/jpeg,image/png,image/webp"
@@ -55,12 +61,30 @@ export function BatchPage() {
               <b>{done.length}</b> {t("de {n} lidas", { n: jobs.length })}{failed ? <> · <span className="err">{t("{n} com erro", { n: failed })}</span></> : null}
               {done.length > 0 && <> · {t("total")} <b>{euro(total)}</b></>}
             </p>
-            <div className="page-tools">
-              {running && <button type="button" className="link-button" onClick={stopAfterThis}>{t("parar depois desta")}</button>}
-              {!running && waiting > 0 && <button type="button" className="link-button" onClick={resume}>{t("continuar")}</button>}
-              {!running && <button type="button" className="link-button" onClick={clear}>{t("limpar a lista")}</button>}
-              {done.length > 0 && <Link className="link-button" to="/historico?sort=read_at:desc">{t("ver no histórico")}</Link>}
-            </div>
+          </div>
+          {/* Small tickets torn off the slip: the files first, then the queue's controls. */}
+          <div className="ticket-row batch-actions">
+            {done.length > 0 && (
+              <button type="button" className="ticket hot" onClick={() => downloadBatchCsv(csvRows())}
+                title={t("Uma linha por foto, com as que ainda não foram lidas ou deram erro")}>
+                <TicketFace icon="download" kicker={t("{n} fotos", { n: jobs.length })}>{t("descarregar csv")}</TicketFace>
+              </button>
+            )}
+            {withItems && (
+              <button type="button" className="ticket" onClick={() => downloadBatchCsv(csvRows(), true)} title={t("Uma linha por artigo")}>
+                <TicketFace icon="lines" kicker={t("{n} artigos", { n: itemCount })}>{t("csv com artigos")}</TicketFace>
+              </button>
+            )}
+            {done.length > 0 && (
+              <Link className="ticket" to="/historico?sort=read_at:desc">
+                <TicketFace icon="history" kicker={t("{n} guardadas", { n: done.length })}>{t("ver no histórico")}</TicketFace>
+              </Link>
+            )}
+            <span className="batch-controls">
+              {running && <button type="button" className="ticket quiet" onClick={stopAfterThis}><TicketIcon name="pause" />{t("parar depois destas")}</button>}
+              {!running && waiting > 0 && <button type="button" className="ticket quiet" onClick={resume}><TicketIcon name="play" />{t("continuar")}</button>}
+              {!running && <button type="button" className="ticket quiet" onClick={clear}><TicketIcon name="clear" />{t("limpar a lista")}</button>}
+            </span>
           </div>
           {status && !status.server_running && <p className="err">{t("O servidor do modelo não está a correr: escolhe um modelo no menu de cima.")}</p>}
           <ol className="ledger batch-list">

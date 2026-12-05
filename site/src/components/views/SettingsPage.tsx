@@ -9,6 +9,8 @@ import * as api from "../../lib/api";
 import { authClient } from "../../lib/auth-client";
 import { useT } from "../../lib/i18n";
 import type { Storage } from "../../lib/types";
+import { TicketIcon } from "../icons";
+import { TicketFace, TicketToggle } from "../Ticket";
 import { usePageState } from "./usePageState";
 
 const size = (bytes: number) =>
@@ -35,14 +37,12 @@ export function SettingsPage() {
 
       <section className="panel">
         <h2>{t("leitura")}</h2>
-        <label className="setting">
-          <input type="checkbox" checked={items} onChange={(event) => setItems(event.target.checked)} />
-          <span><b>{t("ler os artigos")}</b><small>{t("as linhas compradas, com categoria; mais 5 a 10 s por fatura")}</small></span>
-        </label>
-        <label className="setting">
-          <input type="checkbox" checked={sound} onChange={toggleSound} />
-          <span><b>{t("som da impressora")}</b><small>{t("impressão, rasgão, carimbo e o bip do leitor")}</small></span>
-        </label>
+        <div className="ticket-row stack">
+          <TicketToggle icon="lines" title={t("ler os artigos")} hint={t("as linhas compradas, com categoria; mais 5 a 10 s por fatura")}
+            checked={items} onChange={setItems} />
+          <TicketToggle icon="sound" title={t("som da impressora")} hint={t("impressão, rasgão, carimbo e o bip do leitor")}
+            checked={sound} onChange={toggleSound} />
+        </div>
       </section>
 
       <section className="panel">
@@ -58,26 +58,26 @@ export function SettingsPage() {
         <h2>{t("os teus dados")}</h2>
         <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {size(storage.bytes)}</> : "…"}</p>
         <p className="muted small">{t("Ficam na tua conta; mais ninguém os vê. As fotos guardadas são a versão endireitada, com cerca de 1600 px.")}</p>
-        <div className="page-tools">
-          <a className="link-button" href={api.exportUrl("json")}>{t("exportar tudo (json)")}</a>
-          <a className="link-button" href={api.exportUrl("csv")}>{t("faturas (csv)")}</a>
-          <a className="link-button" href={api.exportUrl("items")}>{t("artigos (csv)")}</a>
-          <button type="button" className="link-button danger" disabled={!storage?.readings} onClick={async () => {
+        <div className="ticket-row">
+          <a className="ticket hot" href={api.exportUrl("json")}><TicketFace icon="json" kicker="json">{t("exportar tudo")}</TicketFace></a>
+          <a className="ticket" href={api.exportUrl("csv")}><TicketFace icon="download" kicker="csv">{t("faturas")}</TicketFace></a>
+          <a className="ticket" href={api.exportUrl("items")}><TicketFace icon="lines" kicker="csv">{t("artigos")}</TicketFace></a>
+          <button type="button" className="ticket quiet danger" disabled={!storage?.readings} onClick={async () => {
             if (!storage || !window.confirm(t("Apagar as {n} faturas do histórico, com as fotos? Não dá para desfazer.", { n: storage.readings }))) return;
             await clear();
             toast(t("Histórico apagado"));
-          }}>{t("apagar o histórico")}</button>
+          }}><TicketIcon name="clear" />{t("apagar o histórico")}</button>
         </div>
       </section>
 
       <section className="panel">
         <h2>{t("conta")}</h2>
         <p>{account ? <>{account.name && <>{account.name} · </>}{account.email}</> : "…"}</p>
-        <div className="page-tools">
-          <button type="button" className="link-button" onClick={async () => {
+        <div className="ticket-row">
+          <button type="button" className="ticket quiet" onClick={async () => {
             await authClient.signOut();
             window.location.assign("/entrar");
-          }}>{t("sair")}</button>
+          }}><TicketIcon name="logout" />{t("sair")}</button>
         </div>
       </section>
     </main>

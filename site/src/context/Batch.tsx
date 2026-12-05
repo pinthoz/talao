@@ -12,6 +12,11 @@ import { useArchive } from "./Archive";
 import { useServer } from "./Server";
 import { useSettings } from "./Settings";
 
+// Photos read at the same time. llama-server has 4 slots (scripts/start_llama_server.ps1)
+// and a reading uses two (fields and items); 4 in flight keeps them all busy.
+// RTX 2060, 16 photos: 5.2 s/photo, against 8.2 one by one.
+const AT_ONCE = 4;
+
 export type JobState = "waiting" | "reading" | "done" | "error";
 export interface Job { key: string; file: File; state: JobState; reading?: Reading; error?: string; seconds?: number }
 
@@ -19,7 +24,7 @@ interface BatchValue {
   jobs: Job[];
   running: boolean;
   add: (files: FileList | File[] | null | undefined) => void;
-  /** Finish the reading in progress, then stop. */
+  /** Finish the readings in progress, then stop. */
   stopAfterThis: () => void;
   resume: () => void;
   clear: () => void;
@@ -52,17 +57,19 @@ export function BatchProvider({ children }: { children: ReactNode }) {
     setJobs((list) => [...list, ...accepted.map((file, i) => ({ key: `${Date.now()}-${i}-${file.name}`, file, state: "waiting" as JobState }))]);
   }, []);
 
-  // One at a time, until the list is done or "stop after this one".
+  // AT_ONCE photos at a time, until the list is done or "stop after these".
   const run = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
     setRunning(true);
     latest.current.setReading(true);
     stop.current = false;
-    try {
+    // Each worker takes the next waiting photo; update() marks it in jobsRef
+    // before any await, so two workers never take the same one.
+    const worker = async () => {
       for (;;) {
         const job = jobsRef.current.find((candidate) => candidate.state === "waiting");
-        if (!job || stop.current) break;
+        if (!job || stop.current) return;
         update(job.key, { state: "reading" });
         const started = performance.now();
         try {
@@ -77,6 +84,9 @@ export function BatchProvider({ children }: { children: ReactNode }) {
           update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
         }
       }
+    };
+    try {
+      await Promise.all(Array.from({ length: AT_ONCE }, worker));
     } finally {
       runningRef.current = false;
       setRunning(false);

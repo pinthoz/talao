@@ -19,10 +19,10 @@ Qwen3-VL-4B served by llama.cpp; nothing is sent anywhere.
   computer, with its photo: search, filter by category and dates, open, correct,
   delete, export CSV), **despesas** (spending for a period: total, VAT, by
   category, by month or year, by shop; every bar opens the matching history),
-  **lote** (many photos, read one after another into the history) and
+  **lote** (many photos, read four at a time into the history) and
   **definições** (reading options, the model, your data, the API).
 - Speed: the purchased items are read at the same time as the fields, on
-  llama-server's second slot, and categorised once the company is known. The
+  another of llama-server's four slots, and categorised once the company is known. The
   company is re-read only when it came back empty or looks like an address
   (`TALAO_COMPANY_REREAD=aggressive` also re-reads names outside the training
   lexicon: a little more accurate, about 4.5 s slower on most receipts). A
@@ -43,7 +43,7 @@ training data, the evaluations and the model history.
 | `clients/python/` | A one-file Python client for the API |
 | `src/` | Inference modules from `sm-fine-tuning` (prompt, re-reads, items, orientation) |
 | `config/` | Company names, aliases and the tax ID registry used by the re-reads |
-| `scripts/` | `start.ps1`, `dev.ps1` (the app and the page's dev server), `tunnel.ps1` (connects the model to `site/`), `start_llama_server.ps1`, `link_models.ps1` |
+| `scripts/` | `start.ps1`, `dev.ps1` (the app and the page's dev server), `tunnel.ps1` (connects the model to `site/`), `start_llama_server.ps1`, `link_models.ps1`, `vllm_server.py` (optional: vLLM in Linux/WSL2 in place of llama-server) |
 | `tests/` | Unit tests (`python -m unittest discover -s tests`) |
 | `design/` | The logo's source image |
 | `models/` | Models and llama.cpp; not committed |
@@ -108,6 +108,12 @@ key) through a Cloudflare tunnel, and tells the site where it is.
 in the page's model menu; the next start serves the one you picked.
 `.\scripts\start.ps1 -HostName 0.0.0.0` opens the app to a phone on the same
 network; only the computer running it can switch models.
+
+llama-server runs with 4 slots: a reading takes two (fields and items), and a
+batch reads four photos at a time, 5.2 s per photo instead of 8.2 one by one
+(RTX 2060). vLLM can take its place, in Linux or WSL2: `scripts/vllm_server.py`
+answers the same routes on the same port (setup and measurements in the file).
+On a 6 GB card it is no faster than llama.cpp, so it is not the default.
 
 ## API
 

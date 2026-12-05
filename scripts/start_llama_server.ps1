@@ -6,9 +6,12 @@ param(
     [string]$Model = "models\v21\v21-q6_k.gguf",
     [string]$Mmproj = "models\v21\v21-mmproj-f16.gguf",
     [int]$Port = 8089,
-    # Invoices processed at the same time. Two use the GPU better than one
-    # (generation is limited by memory bandwidth, not compute) and still fit 6 GB.
-    [ValidateRange(1, 4)][int]$Parallel = 2,
+    # Requests decoded at the same time (generation is limited by memory
+    # bandwidth, not compute). A reading uses two (fields and items), so 4 lets
+    # the batch read two photos at once. V23b2 Q6 on an RTX 2060, 16 photos with
+    # items: 4 at a time 5.2 s/photo vs 6.6 with 2 slots (7.3 one by one); a
+    # photo alone is ~0.9 s slower with 4 (8.2 vs 7.3 s). Still fits 6 GB.
+    [ValidateRange(1, 4)][int]$Parallel = 4,
     # 1024 image tokens (32x32 pixels each) cover the 1003520-pixel budget.
     [ValidateRange(256, 4096)][int]$ImageMaxTokens = 1024,
     [string]$LlamaCpp = "models\llama_cpp"

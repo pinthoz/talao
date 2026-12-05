@@ -7,7 +7,7 @@ import * as api from "../../lib/api";
 import { dayLabel, euro, isoDay, monthLabel } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { Stats } from "../../lib/types";
-import { CategoryIcon } from "../icons";
+import { CategoryIcon, TicketIcon } from "../icons";
 import { usePageState } from "./usePageState";
 
 type Preset = "month" | "last-month" | "3-months" | "year" | "all" | "custom";
@@ -122,7 +122,11 @@ export function SpendingPage() {
 
       {error && <p className="err">{error}</p>}
       {stats && stats.count === 0 && (
-        <div className="empty-note"><p>{t("Sem faturas neste período.")} {preset !== "all" && <button type="button" className="link-button" onClick={() => setPreset("all")}>{t("ver tudo")}</button>} · <Link to="/">{t("ler uma fatura →")}</Link></p></div>
+        <div className="empty-note"><p>{t("Sem faturas neste período.")} {preset !== "all" && (
+          <span className="ticket-row inline">
+            <button type="button" className="ticket quiet" onClick={() => setPreset("all")}><TicketIcon name="history" />{t("ver tudo")}</button>
+          </span>
+        )} · <Link to="/">{t("ler uma fatura →")}</Link></p></div>
       )}
       {stats && stats.count > 0 && (
         <>

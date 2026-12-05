@@ -1,6 +1,7 @@
 "use client";
 // Sign in, or create an account (only emails the site allows; see TALAO_ALLOWED_EMAILS).
 import { useEffect, useState, type FormEvent } from "react";
+import { TicketIcon } from "@/components/icons";
 import { authClient } from "@/lib/auth-client";
 import { LangSwitch, LanguageProvider, t, useT } from "@/lib/i18n";
 
@@ -66,9 +67,11 @@ function SignInForm() {
           {error && <p className="err" role="alert">{error}</p>}
           <button type="submit" className="auth-submit" disabled={busy}>{busy ? "…" : mode === "entrar" ? t("entrar") : t("criar conta")}</button>
         </form>
-        <button type="button" className="link-button" onClick={() => { setMode(mode === "entrar" ? "criar" : "entrar"); setError(""); }}>
-          {mode === "entrar" ? t("ainda não tens conta? criar") : t("já tens conta? entrar")}
-        </button>
+        <span className="ticket-row inline">
+          <button type="button" className="ticket quiet" onClick={() => { setMode(mode === "entrar" ? "criar" : "entrar"); setError(""); }}>
+            <TicketIcon name="user" />{mode === "entrar" ? t("ainda não tens conta? criar") : t("já tens conta? entrar")}
+          </button>
+        </span>
       </div>
     </main>
   );

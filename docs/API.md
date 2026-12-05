@@ -53,8 +53,8 @@ field, or as a JSON key.
 
 **Limits.** The image can be up to 25 MB. A reading takes 5 to 25 s (about 6 s
 for the fields, and the items are read at the same time); set client timeouts
-to a few minutes. Requests are answered one or two at a time (llama-server has
-two slots); the others wait.
+to a few minutes. The model serves up to four requests at a time (llama-server's
+slots; a reading with items makes two); the others wait.
 
 **Response** (200):
 
