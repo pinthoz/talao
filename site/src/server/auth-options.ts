@@ -16,7 +16,25 @@ export function authOptions(database: Pool): BetterAuthOptions {
     appName: "talão",
     database,
     emailAndPassword: { enabled: true, minPasswordLength: 10, autoSignIn: true },
-    session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
+    session: {
+      expiresIn: 60 * 60 * 24 * 30,
+      updateAge: 60 * 60 * 24,
+      // A signed copy of the session in a cookie, trusted for 5 minutes: most
+      // requests skip the session lookup in Postgres. Signing out ends it at once
+      // on this browser; a session removed elsewhere lasts at most those 5 minutes.
+      cookieCache: { enabled: true, maxAge: 5 * 60 },
+    },
+    // Counted in Postgres (the "rateLimit" table, made by scripts/migrate.mts), not
+    // in each serverless instance's memory, so the limits hold across instances.
+    // better-auth's defaults: 100 requests a minute per address and path, and 3 per
+    // 10 s for sign-in and sign-up. Reading the session is not counted (the pages
+    // ask for it often, and it would be one database write each time).
+    rateLimit: {
+      storage: "database",
+      window: 60,
+      max: 100,
+      customRules: { "/get-session": false },
+    },
     databaseHooks: {
       user: {
         create: {

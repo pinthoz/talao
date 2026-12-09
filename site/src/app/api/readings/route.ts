@@ -1,5 +1,5 @@
 // The history of the signed-in account: list (with filters), save, delete all.
-import { body, handle, HttpError, json, requireUser, sameOrigin } from "@/server/http";
+import { body, handle, HttpError, json, requireJson, requireUser, sameOrigin } from "@/server/http";
 import * as store from "@/server/store";
 
 export const GET = handle(async (request) => {
@@ -12,6 +12,7 @@ export const GET = handle(async (request) => {
 
 export const POST = handle(async (request) => {
   sameOrigin(request);
+  requireJson(request);
   const user = await requireUser(request);
   const data = await body(request, 4_400_000, "A fatura é demasiado grande para guardar.");
   let reading: unknown;

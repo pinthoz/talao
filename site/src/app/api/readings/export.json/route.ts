@@ -1,12 +1,11 @@
-import { handle, requireUser } from "@/server/http";
+// The whole history as JSON (no thumbnails or photos), streamed.
+import { handle, requireUser, streamed } from "@/server/http";
 import * as store from "@/server/store";
 
 export const GET = handle(async (request) => {
   const user = await requireUser(request);
-  const readings = await store.all(user.id, {}, "read_at", "asc");
-  const body = JSON.stringify({ exported_at: new Date().toISOString(), readings }, null, 2);
-  return new Response(body, { headers: {
-    "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+  return streamed(store.jsonExport(user.id), {
+    "Content-Type": "application/json; charset=utf-8",
     "Content-Disposition": 'attachment; filename="talao-historico.json"',
-  } });
+  });
 });

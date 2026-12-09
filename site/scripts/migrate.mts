@@ -1,9 +1,12 @@
-// Create (or bring up to date) the database: the account tables (better-auth)
-// and talão's own. Safe to run again. Uses DATABASE_URL (.env.local or the shell).
+// Create (or bring up to date) the database: the account tables (better-auth:
+// user, session, account, verification, and rateLimit since the rate limits are
+// kept in the database) and talão's own. Safe to run again. Uses DATABASE_URL
+// (.env.local or the shell).
 //     npm run db:migrate
 import { getMigrations } from "better-auth/db/migration";
 import pg from "pg";
 import { authOptions } from "../src/server/auth-options.ts";
+import { hiddenSql } from "../src/server/hidden.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS readings (
@@ -29,9 +32,10 @@ CREATE INDEX IF NOT EXISTS readings_user_date ON readings (user_id, invoice_date
 CREATE INDEX IF NOT EXISTS readings_user_read_at ON readings (user_id, read_at);
 
 -- The same invoice read twice (the same photo again, or another photo of it) is one
--- invoice: lists, totals and exports only take the ids in unique_ids (the one
--- corrected by hand, else the first read). The others stay, so a link to one
--- still opens and "apagar repetidas" can remove them. See src/server/store.ts.
+-- invoice: lists, totals and exports leave out the readings marked hidden (all but
+-- the one corrected by hand, else the first read). The others stay, so a link to
+-- one still opens and "apagar repetidas" can remove them. src/server/store.ts keeps
+-- the column up to date; it is filled below with the same query (src/server/hidden.ts).
 ALTER TABLE readings ADD COLUMN IF NOT EXISTS photo_key TEXT;
 ALTER TABLE readings ADD COLUMN IF NOT EXISTS doc_key TEXT;
 UPDATE readings SET photo_key = md5(photo) WHERE photo_key IS NULL AND photo IS NOT NULL;
@@ -42,14 +46,11 @@ UPDATE readings SET doc_key =
   WHERE doc_key IS NULL AND total_value IS NOT NULL
     AND regexp_replace(COALESCE(data->'fields'->>'nif_seller', ''), '\\D', '', 'g') <> ''
     AND regexp_replace(COALESCE(data->'fields'->>'invoice_number', ''), '\\s+', '', 'g') <> '';
-CREATE OR REPLACE VIEW unique_photos AS SELECT user_id, id, read_at, edited, doc_key FROM (
-    SELECT user_id, id, read_at, edited, doc_key,
-           ROW_NUMBER() OVER (PARTITION BY user_id, COALESCE(photo_key, id) ORDER BY edited DESC, read_at, id) AS rn
-    FROM readings) a WHERE rn = 1;
-CREATE OR REPLACE VIEW unique_ids AS SELECT user_id, id FROM (
-    SELECT user_id, id,
-           ROW_NUMBER() OVER (PARTITION BY user_id, COALESCE(doc_key, id) ORDER BY edited DESC, read_at, id) AS rn
-    FROM unique_photos) b WHERE rn = 1;
+ALTER TABLE readings ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS readings_user_hidden_date ON readings (user_id, hidden, invoice_date);
+-- Earlier versions worked this out on every query, in two views.
+DROP VIEW IF EXISTS unique_ids;
+DROP VIEW IF EXISTS unique_photos;
 CREATE TABLE IF NOT EXISTS model_endpoint (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     url        TEXT NOT NULL,
@@ -67,7 +68,8 @@ try {
   await runMigrations();
   console.log(`accounts: ${toBeCreated.length} tables created, ${toBeAdded.length} updated`);
   await pool.query(SCHEMA);
-  console.log("readings: ready");
+  const marked = await pool.query(hiddenSql(false));
+  console.log(`readings: ready (${marked.rowCount ?? 0} repeated-invoice flags updated)`);
 } finally {
   await pool.end();
 }
