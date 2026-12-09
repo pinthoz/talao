@@ -78,18 +78,19 @@ function MonthCalendar({ month, days, onDay }: {
     const row = spent.get(day);
     if (!row) return <span key={day} className="cal-cell"><b>{day}</b></span>;
     const level = top ? Math.max(.14, row.total / top) : 0;
+    const label = `${dayLabel(row.day)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`;
     return (
       <button key={day} type="button" className={`cal-cell spent${row.total === top ? " top" : ""}`} onClick={() => onDay(row.day)}
-        style={{ "--level": level } as CSSProperties}
-        title={`${dayLabel(row.day)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`}>
+        style={{ "--level": level } as CSSProperties} title={label} aria-label={label}>
         <b>{day}</b><small>{Math.round(row.total)}€</small>
       </button>
     );
   };
   return (
     <div className="month-calendar">
-      <div className="cal-grid" role="grid" aria-label={monthLabel(month)}>
-        {weekdays.map((name, i) => <span key={i} className="cal-head">{name}</span>)}
+      {/* A group of day buttons (not an ARIA grid: it has no rows or cells to move through). */}
+      <div className="cal-grid" role="group" aria-label={monthLabel(month)}>
+        {weekdays.map((name, i) => <span key={i} className="cal-head" aria-hidden="true">{name}</span>)}
         {Array.from({ length: lead }, (_, i) => <span key={`lead${i}`} />)}
         {Array.from({ length: length }, (_, i) => cell(i + 1))}
       </div>
@@ -133,7 +134,9 @@ export function SpendingPage() {
     lastPeriod.current = `${from}|${to}`;
     setOpenMonth("");
   }, [from, to]);
-  useEffect(() => { sessionStorage.setItem(KEEP, JSON.stringify({ preset, custom, openMonth })); }, [preset, custom, openMonth]);
+  useEffect(() => {
+    try { sessionStorage.setItem(KEEP, JSON.stringify({ preset, custom, openMonth })); } catch { /* storage blocked */ }
+  }, [preset, custom, openMonth]);
   // An app started before the server returned by_day: add the days up from the invoices.
   const [fallbackDays, setFallbackDays] = useState<Stats["by_day"]>([]);
   const needsDays = Boolean((singleMonth || openMonth) && stats && !stats.by_day);
@@ -171,7 +174,7 @@ export function SpendingPage() {
   const history = (extra: Record<string, string>) => {
     const params = new URLSearchParams({ ...(from ? { date_from: from } : {}), ...(to ? { date_to: to } : {}), ...extra });
     params.set("from", "despesas");   // the history offers a way back
-    sessionStorage.setItem("talao.from-spending", "1");   // ...which is one step back, here
+    try { sessionStorage.setItem("talao.from-spending", "1"); } catch { /* storage blocked */ }   // ...which is one step back, here
     navigate(`/historico?${params}`);
   };
   const columnRange = (key: string): Record<string, string> => {

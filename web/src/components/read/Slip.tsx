@@ -20,12 +20,14 @@ interface EditableProps {
 /** contentEditable text: set once, then left to the browser (no caret jumps). */
 function Editable({ field, value, onEdit, as = "span", className }: EditableProps) {
   const ref = useRef<HTMLElement>(null);
+  const t = useT();
   useLayoutEffect(() => {
     if (ref.current) ref.current.textContent = value;
     // only on mount: afterwards the text is the user's
   }, []);
   return createElement(as, {
     ref, className, "data-field": field, contentEditable: true, suppressContentEditableWarning: true, spellCheck: false,
+    role: "textbox", "aria-multiline": false, "aria-label": t(FIELD_LABELS[field]),
     onInput: (event: FormEvent<HTMLElement>) => onEdit(field, event.currentTarget.textContent?.trim() ?? ""),
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
