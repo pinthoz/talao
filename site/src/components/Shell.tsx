@@ -10,6 +10,7 @@ import { ServerProvider, useServer } from "../context/Server";
 import { SettingsProvider } from "../context/Settings";
 import { ToastProvider } from "../context/Toasts";
 import { LanguageProvider, useT } from "../lib/i18n";
+import { DropAnywhere } from "./DropAnywhere";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
 
@@ -44,6 +45,7 @@ export function Shell({ account, children }: { account: Account; children: React
             <BatchProvider>
               <Header />
               <Notices />
+              <DropAnywhere />
               <Suspense fallback={null}>{children}</Suspense>
               <Footer />
             </BatchProvider>
