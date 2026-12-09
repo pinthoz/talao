@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import os
 
@@ -35,6 +36,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: E402
 from llama_server_client import (  # noqa: E402
     DEFAULT_SERVER_URL,
     llama_server_available,
+    llama_server_busy,
     llama_server_model_file,
 )
 
@@ -136,6 +138,8 @@ class Engine:
         self._model: Any = None
         self._processor: Any = None
         self._orientation: Any = None  # the classifier, False when unavailable
+        self._orientation_lock = threading.Lock()  # loaded once, even by concurrent readings
+        self._server_process: subprocess.Popen | None = None  # the llama-server window this app started
 
     # -- status ---------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -175,13 +179,15 @@ class Engine:
     def _classifier(self) -> Any:
         """PaddleOCR's orientation classifier, or None when it is not installed."""
         if self._orientation is None:
-            try:
-                from invoice_doc_orientation import DocOrientationClassifier
+            with self._orientation_lock:
+                if self._orientation is None:  # another reading may have loaded it meanwhile
+                    try:
+                        from invoice_doc_orientation import DocOrientationClassifier
 
-                self._orientation = DocOrientationClassifier()
-            except (ImportError, FileNotFoundError) as error:
-                print(f"orientation classifier unavailable, using the model: {error}", file=sys.stderr)
-                self._orientation = False
+                        self._orientation = DocOrientationClassifier()
+                    except (ImportError, FileNotFoundError) as error:
+                        print(f"orientation classifier unavailable, using the model: {error}", file=sys.stderr)
+                        self._orientation = False
         return self._orientation or None
 
     def _orient(self, llama_model: Any, processor: Any, taken: Image.Image) -> dict[str, Any]:
@@ -367,24 +373,32 @@ class Engine:
             if model_by_file(llama_server_model_file(self.server_url)) is model:
                 remember_model(model["id"])
                 return
-            # Close any llama-server (it holds the GPU), then start the chosen one
-            # in its own window, as scripts/start_llama_server.ps1 is used by hand.
-            subprocess.run(["taskkill", "/IM", "llama-server.exe", "/F"], capture_output=True, check=False)
+            # A reading may be running that this app did not send (the site,
+            # through the tunnel, talks to the same llama-server): never cut it.
+            if llama_server_busy(self.server_url):
+                raise ApiError(HTTPStatus.CONFLICT, "Espera que a leitura em curso acabe.")
+            # Close the llama-server this app talks to (it holds the GPU), then
+            # start the chosen one in its own window, as scripts/start_llama_server.ps1
+            # is used by hand. Other llama-servers on this computer are left alone.
+            self._stop_server()
             deadline = time.time() + 15
             while llama_server_available(self.server_url) and time.time() < deadline:
                 time.sleep(0.5)
+            if llama_server_available(self.server_url):  # not ours to stop: the new one could not bind
+                raise ApiError(HTTPStatus.CONFLICT, "Não consegui fechar o servidor do modelo; "
+                                                    "fecha a janela do llama-server e tenta de novo.")
             command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                        str(ROOT / "scripts" / "start_llama_server.ps1"),
                        "-Model", str(model["gguf_path"]), "-Mmproj", str(model["mmproj_path"]),
-                       "-LlamaCpp", str(MODELS_DIR / "llama_cpp")]
+                       "-LlamaCpp", str(MODELS_DIR / "llama_cpp"), "-Port", str(self._server_port())]
             # Its own window and process group, so llama-server keeps running when
             # this app stops; leave the parent's job object when that is allowed.
             flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             try:
-                subprocess.Popen(command, cwd=ROOT,
-                                 creationflags=flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
+                self._server_process = subprocess.Popen(
+                    command, cwd=ROOT, creationflags=flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
             except OSError:
-                subprocess.Popen(command, cwd=ROOT, creationflags=flags)
+                self._server_process = subprocess.Popen(command, cwd=ROOT, creationflags=flags)
             deadline = time.time() + 240
             while time.time() < deadline:
                 if (llama_server_available(self.server_url)
@@ -396,6 +410,54 @@ class Engine:
         finally:
             with self._lock:
                 self._switching = None
+
+    def _server_port(self) -> int:
+        """The port of --llama-server-url (start_llama_server.ps1 -Port)."""
+        parsed = urlparse(self.server_url)
+        return parsed.port or (443 if parsed.scheme == "https" else 80)
+
+    def _stop_server(self) -> None:
+        """Stop the llama-server at server_url, and no other.
+
+        The one this app started (its start_llama_server.ps1 window, with the
+        llama-server under it) by its PID; then whatever llama-server.exe still
+        listens on the URL's port, which covers one started by hand or by an
+        earlier run of the app.
+        """
+        process, self._server_process = self._server_process, None
+        if process is not None and process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+        pid = listening_pid(self._server_port())
+        if pid is not None and process_name(pid).lower() == "llama-server.exe":
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+
+
+def listening_pid(port: int) -> int | None:
+    """The PID listening on a local TCP port (Windows netstat), or None."""
+    try:
+        output = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                                check=False, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in output.splitlines():
+        parts = line.split()
+        # Proto, Local Address, Foreign Address, State, PID. The state is translated
+        # on a Portuguese Windows ("ESCUTANDO"); a listening socket has no peer.
+        if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[2] in ("0.0.0.0:0", "[::]:0") \
+                and parts[1].rsplit(":", 1)[-1] == str(port) and parts[-1].isdigit():
+            return int(parts[-1])
+    return None
+
+
+def process_name(pid: int) -> str:
+    """The image name of a process (Windows tasklist), or "" when unknown."""
+    try:
+        output = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
+                                text=True, check=False, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    first = output.strip().splitlines()[0] if output.strip() else ""
+    return first.split('","')[0].strip('"') if first.startswith('"') else ""
 
 
 class ApiError(Exception):

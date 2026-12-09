@@ -51,5 +51,119 @@ class LastModelTest(unittest.TestCase):
             switch.assert_called_once_with("v23b2")
 
 
+class SwitchTests(unittest.TestCase):
+    """Switching models stops only this app's llama-server, and never mid-reading."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        for target, value in (("LAST_MODEL_FILE", Path(self.folder.name) / "last_model.txt"),):
+            patcher = mock.patch.object(engine, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(engine, "model_available", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runtime = engine.Engine("http://127.0.0.1:8099")
+        self.served = [engine.MODELS[0]["gguf_path"].name]
+        self.up = [True]  # a kill stops the server, a start brings it back
+
+    def patches(self, busy):
+        """The server serves self.served[0]; starting a model makes it serve that one."""
+        started = []
+
+        def popen(command, **kwargs):
+            started.append(command)
+            self.served[0] = Path(command[command.index("-Model") + 1]).name
+            self.up[0] = True
+            return mock.Mock(pid=4321, poll=mock.Mock(return_value=None))
+
+        return started, [
+            mock.patch.object(engine, "llama_server_available", side_effect=lambda url: self.up[0]),
+            mock.patch.object(engine, "llama_server_model_file", side_effect=lambda url: self.served[0]),
+            mock.patch.object(engine, "llama_server_busy", return_value=busy),
+            mock.patch.object(engine.subprocess, "Popen", side_effect=popen),
+            mock.patch.object(engine.subprocess, "run", side_effect=lambda *a, **k: self.up.__setitem__(0, False)),
+            mock.patch.object(engine, "listening_pid", return_value=777),
+            mock.patch.object(engine, "process_name", return_value="llama-server.exe"),
+            mock.patch.object(engine.time, "sleep"),
+        ]
+
+    def switch(self, model_id, busy=False):
+        started, patchers = self.patches(busy)
+        mocks = [patcher.start() for patcher in patchers]
+        try:
+            self.runtime._switch(model_id)
+        finally:
+            for patcher in patchers:
+                patcher.stop()
+        return started, mocks[4]  # subprocess.run
+
+    def test_refuses_while_a_slot_is_reading(self):
+        with self.assertRaises(engine.ApiError) as raised:
+            self.switch("v23b2", busy=True)
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIsNone(self.runtime._switching)
+
+    def test_kills_only_the_server_on_its_port_and_passes_the_port(self):
+        # The server was not started by this app: only the PID on port 8099 is stopped.
+        started, run = self.switch("v23b2")
+        kills = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(kills, [["taskkill", "/PID", "777", "/F"]])
+        self.assertNotIn("/IM", sum(kills, []))
+        command = started[0]
+        self.assertEqual(command[command.index("-Port") + 1], "8099")
+        # Next switch: the window this app started is closed by its PID (and its tree).
+        started, run = self.switch("v21")
+        kills = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(kills[0], ["taskkill", "/PID", "4321", "/T", "/F"])
+
+    def test_leaves_other_programs_on_the_port_alone(self):
+        started, patchers = self.patches(False)
+        for patcher in patchers:
+            patcher.start()
+        try:
+            clock = iter(range(0, 10_000, 5))  # each look at the clock: 5 s later
+            with mock.patch.object(engine, "process_name", return_value="python.exe"), \
+                    mock.patch.object(engine.time, "time", side_effect=lambda: next(clock)):
+                with self.assertRaises(engine.ApiError) as raised:
+                    self.runtime._switch("v23b2")
+            self.assertEqual(raised.exception.status, 409)
+            self.assertEqual(engine.subprocess.run.call_count, 0)
+            self.assertEqual(started, [])  # nothing started on a port still in use
+        finally:
+            for patcher in patchers:
+                patcher.stop()
+
+    def test_the_same_model_is_not_restarted(self):
+        started, run = self.switch(engine.MODELS[0]["id"], busy=True)
+        self.assertEqual(started, [])
+        run.assert_not_called()
+
+
+class ClassifierLoadTests(unittest.TestCase):
+    def test_loaded_once_by_concurrent_readings(self):
+        import threading
+        import time as clock
+
+        loads = []
+
+        class SlowClassifier:
+            def __init__(self):
+                loads.append(1)
+                clock.sleep(0.05)
+
+        runtime = engine.Engine("http://127.0.0.1:1")
+        fake_module = mock.Mock(DocOrientationClassifier=SlowClassifier)
+        with mock.patch.dict(sys.modules, {"invoice_doc_orientation": fake_module}):
+            threads = [threading.Thread(target=runtime._classifier) for _ in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(loads), 1)
+        self.assertIsInstance(runtime._classifier(), SlowClassifier)
+
+
 if __name__ == "__main__":
     unittest.main()

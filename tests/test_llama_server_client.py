@@ -20,6 +20,7 @@ from llama_server_client import (  # noqa: E402
     Completion,
     LlamaServerModel,
     hit_token_limit,
+    llama_server_busy,
     processor_image_size,
 )
 from predict_qwen3_vl import generate_text, generate_text_batch  # noqa: E402
@@ -132,6 +133,20 @@ class LlamaServerClientTests(unittest.TestCase):
         self.assertEqual(raw.tokens_predicted, 64)
         self.assertFalse(hit_token_limit(Completion.from_response({"content": "{}", "stop_type": "eos"})))
         self.assertFalse(hit_token_limit("plain text"))
+
+
+class BusySlotsTests(unittest.TestCase):
+    def busy(self, payload):
+        with patch("llama_server_client.urllib.request.urlopen", lambda request, timeout: FakeResponse(payload)):
+            return llama_server_busy("http://server:1")
+
+    def test_reads_the_slots(self) -> None:
+        self.assertTrue(self.busy([{"id": 0, "is_processing": False}, {"id": 1, "is_processing": True}]))
+        self.assertFalse(self.busy([{"id": 0, "is_processing": False}, {"id": 1, "is_processing": False}]))
+        self.assertTrue(self.busy([{"id": 0, "state": 1}]))   # older llama.cpp builds
+        self.assertFalse(self.busy([{"id": 0, "state": 0}]))
+        self.assertIsNone(self.busy({"error": "slots endpoint disabled"}))
+        self.assertIsNone(llama_server_busy("http://127.0.0.1:1", timeout=0.2))  # nothing there
 
 
 class EncodedImageTests(unittest.TestCase):

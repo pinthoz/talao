@@ -64,6 +64,26 @@ def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5)
     return model_path.replace("\\", "/").rsplit("/", 1)[-1] or None
 
 
+def llama_server_busy(url: str = DEFAULT_SERVER_URL, timeout: float = 1.0) -> bool | None:
+    """True when a slot is generating (a reading, maybe from another app behind the
+    tunnel), False when all are idle, None when llama-server does not say (not
+    running, or started with --no-slots)."""
+
+    try:
+        slots = _request_json(f"{url}/slots", timeout=timeout)
+    except (LlamaServerError, ValueError):
+        return None
+    if not isinstance(slots, list):
+        return None
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        # Newer builds say is_processing; older ones give a state (0 idle, 1 processing).
+        if slot.get("is_processing") or slot.get("state", 0) not in (0, None):
+            return True
+    return False
+
+
 def processor_image_size(processor: Any, image: Image.Image, max_pixels: int | None) -> tuple[int, int]:
     """Return the (width, height) the Hugging Face processor would resize this image to.
 
