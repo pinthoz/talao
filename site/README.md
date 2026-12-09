@@ -50,10 +50,13 @@ photo and export belongs to one account; no account sees another's.
    (`winget install --id Cloudflare.cloudflared`). Start llama-server (pick a model in
    the local page, `.\scripts\start.ps1`), then:
    ```powershell
-   .\scripts\tunnel.ps1 -Site https://<your-site> -ApiKey <TALAO_API_KEY>
+   .\scripts\tunnel.ps1 -Site https://<your-site>
    ```
-   Later, `.\scripts\tunnel.ps1` alone is enough; the site and key are kept in
-   `data\site.json`, which is not committed. The tunnel's address changes on every
+   The script takes the key from `$env:TALAO_API_KEY` (and `$env:TALAO_REGISTER_KEY`
+   when set), or asks for it without echoing it; `-ApiKey` still works but leaves the
+   key in the PowerShell history. Later, `.\scripts\tunnel.ps1` alone is enough; the
+   site and key are kept in `data\site.json` (the key encrypted for your Windows
+   user), which is not committed. The tunnel's address changes on every
    start, and the script registers the new one with the site each time.
 6. Open the site, choose **criar conta** with an allowed email, and read an invoice.
 
