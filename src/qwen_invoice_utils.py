@@ -8,9 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import torch
 from PIL import Image
-from torch.utils.data import Dataset
 
 from invoice_augmentation import InvoiceAugmenter
 from invoice_iva_fallback import iva_prompt_messages
@@ -580,7 +578,7 @@ def load_metadata(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-class QwenInvoiceDataset(Dataset):
+class QwenInvoiceDataset:  # a map-style dataset (__len__, __getitem__) for torch DataLoader
     def __init__(
         self,
         metadata_path: Path,
@@ -735,6 +733,8 @@ class QwenInvoiceCollator:
         self.max_length = max_length
 
     def __call__(self, examples: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+        import torch
+
         images = [example["image"] for example in examples]
         task_prompts = {
             "invoice": prompt_messages,

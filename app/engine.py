@@ -9,9 +9,7 @@ Models live in models/ (see README.md), or wherever TALAO_MODELS points.
 """
 from __future__ import annotations
 
-import copy
 import io
-import queue
 import subprocess
 import sys
 import threading
@@ -118,7 +116,7 @@ class Engine:
         self._switching: str | None = None
         self._runtime_key: str | None = None
         self._model: Any = None
-        self._processors: queue.SimpleQueue | None = None
+        self._processor: Any = None
         self._orientation: Any = None  # the classifier, False when unavailable
 
     # -- status ---------------------------------------------------------------
@@ -137,24 +135,24 @@ class Engine:
         }
 
     # -- extraction -------------------------------------------------------------
-    def _runtime(self, model: dict[str, Any]) -> tuple[Any, queue.SimpleQueue]:
+    def _runtime(self, model: dict[str, Any]) -> tuple[Any, Any]:
+        """The served model and its processor (the chat template and the resize rule).
+
+        One processor serves every slot at once: each call passes its pixel
+        budget explicitly, so nothing in it changes between calls.
+        """
         from predict_qwen3_vl import load_runtime
 
         with self._lock:
             if self._runtime_key != model["id"]:
-                llama_model, processor = load_runtime(
+                self._model, self._processor = load_runtime(
                     adapter=model["adapter_path"], base_model=BASE_MODEL,
                     cache_dir=MODELS_DIR / "hf_cache", min_pixels=50176,
                     max_pixels=MAX_PIXELS, precision="4bit", backend="llama-server",
                     server_url=self.server_url,
                 )
-                # One processor per server slot: predictions change its resolution.
-                processors: queue.SimpleQueue = queue.SimpleQueue()
-                processors.put(processor)
-                for _ in range(max(1, getattr(llama_model, "slots", 1)) - 1):
-                    processors.put(copy.deepcopy(processor))
-                self._model, self._processors, self._runtime_key = llama_model, processors, model["id"]
-            return self._model, self._processors
+                self._runtime_key = model["id"]
+            return self._model, self._processor
 
     def _classifier(self) -> Any:
         """PaddleOCR's orientation classifier, or None when it is not installed."""
@@ -168,7 +166,7 @@ class Engine:
                 self._orientation = False
         return self._orientation or None
 
-    def _orient(self, llama_model: Any, processors: queue.SimpleQueue,
+    def _orient(self, llama_model: Any, processor: Any,
                 image: Image.Image) -> tuple[int, Image.Image, dict[str, Any]]:
         """Turn the photo upright: EXIF, then the classifier, then the model if needed.
 
@@ -195,17 +193,13 @@ class Engine:
             return 0, taken, {"rotation_ccw": 0, "method": "none"}
 
         def probe(rotation: int) -> tuple[int, int]:
-            processor = processors.get()
-            try:
-                result = predict_invoice_image(
-                    llama_model, processor, turn_ccw(taken, rotation), max_new_tokens=256,
-                    total_fallback=False, iva_fallback=False, iva_single_pass=False, nif_fallback=False,
-                    seller_header_fallback=False, invoice_fallback=False, company_fallback=False,
-                    postprocess=False, prompt_version="v3", image_focus="receipt", hybrid_profile="manual",
-                    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
-                )
-            finally:
-                processors.put(processor)
+            result = predict_invoice_image(
+                llama_model, processor, turn_ccw(taken, rotation), max_new_tokens=256,
+                total_fallback=False, iva_fallback=False, iva_single_pass=False, nif_fallback=False,
+                seller_header_fallback=False, invoice_fallback=False, company_fallback=False,
+                postprocess=False, prompt_version="v3", image_focus="receipt", hybrid_profile="manual",
+                primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
+            )
             return rotation, plausibility_score(result.get("prediction") or {})
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -239,37 +233,29 @@ class Engine:
             model = model_by_file(llama_server_model_file(self.server_url))
             if model is None or not model_available(model):
                 raise ApiError(HTTPStatus.CONFLICT, "O servidor tem um modelo que esta app não conhece.", "unknown_model")
-            llama_model, processors = self._runtime(model)
+            llama_model, processor = self._runtime(model)
             started = time.perf_counter()
-            rotation, upright, orientation = self._orient(llama_model, processors, image)
+            rotation, upright, orientation = self._orient(llama_model, processor, image)
             orientation_seconds = time.perf_counter() - started
             def read_fields() -> dict[str, Any]:
                 # The V21 configuration, on the chosen orientation; the company is
                 # re-read only when it came back empty or looks like an address
                 # (COMPANY_REREAD), which keeps most readings to one model pass.
-                processor = processors.get()
-                try:
-                    return predict_invoice_image(
-                        llama_model, processor, upright,
-                        max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
-                        nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
-                        invoice_fallback=False, company_fallback=True, company_fallback_policy=COMPANY_REREAD,
-                        fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
-                        hybrid_profile="manual", iva_fallback_policy="invalid",
-                        primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
-                    )
-                finally:
-                    processors.put(processor)
+                return predict_invoice_image(
+                    llama_model, processor, upright,
+                    max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
+                    nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
+                    invoice_fallback=False, company_fallback=True, company_fallback_policy=COMPANY_REREAD,
+                    fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
+                    hybrid_profile="manual", iva_fallback_policy="invalid",
+                    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
+                )
 
             def read_items() -> dict[str, Any]:
                 # The purchased lines do not depend on the fields, so they are read
                 # at the same time, on the server's other slot.
-                processor = processors.get()
-                try:
-                    return extract_items(llama_model, processor, prepare_invoice_image(upright, "receipt")[0],
-                                         categorize=False, max_pixels=MAX_PIXELS)
-                finally:
-                    processors.put(processor)
+                return extract_items(llama_model, processor, prepare_invoice_image(upright, "receipt")[0],
+                                     categorize=False, max_pixels=MAX_PIXELS)
 
             items = None
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -281,12 +267,8 @@ class Engine:
             if items is not None:
                 # Categories need the company, so they come last (a short text-only pass).
                 total = result["prediction"].get("total", "")
-                processor = processors.get()
-                try:
-                    categorize_items(llama_model, processor, items["items"],
-                                     company=result["prediction"].get("company", ""))
-                finally:
-                    processors.put(processor)
+                categorize_items(llama_model, processor, items["items"],
+                                 company=result["prediction"].get("company", ""))
                 items["total_check"] = items_total_check(items["items"], total)
                 items["receipt_category"] = receipt_category(items["items"])
             prediction = {field: str(result["prediction"].get(field) or "") for field in FIELDS}
@@ -338,7 +320,7 @@ class Engine:
             if self._active:
                 raise ApiError(HTTPStatus.CONFLICT, "Espera que a leitura em curso acabe.")
             self._switching = model["name"]
-            self._runtime_key = self._model = self._processors = None
+            self._runtime_key = self._model = self._processor = None
         try:
             if model_by_file(llama_server_model_file(self.server_url)) is model:
                 remember_model(model["id"])

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import unicodedata
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
@@ -121,6 +122,39 @@ def load_deployment_company_lexicon(
     """Load the training lexicon plus an explicit production alias overlay."""
 
     return load_company_lexicon(path, aliases_path=aliases_path)
+
+
+def _mtime(path: str | Path | None) -> int | None:
+    try:
+        return Path(path).stat().st_mtime_ns if path is not None else None
+    except OSError:
+        return None
+
+
+_LEXICON_CACHE: dict[tuple[Any, ...], CompanyLexicon] = {}
+_LEXICON_LOCK = threading.Lock()
+
+
+def cached_deployment_company_lexicon(
+    path: str | Path | None = None,
+    *,
+    aliases_path: str | Path | None = DEFAULT_COMPANY_ALIASES,
+) -> CompanyLexicon:
+    """``load_deployment_company_lexicon``, read again only when a file changes.
+
+    Every reading used to parse both JSON files; the key holds the paths and
+    their modification times, so an edited file is picked up on the next call.
+    """
+
+    lexicon_path = Path(path or DEFAULT_COMPANY_LEXICON)
+    key = (str(lexicon_path), _mtime(lexicon_path), str(aliases_path), _mtime(aliases_path))
+    with _LEXICON_LOCK:
+        cached = _LEXICON_CACHE.get(key)
+        if cached is None:
+            cached = load_deployment_company_lexicon(lexicon_path, aliases_path=aliases_path)
+            _LEXICON_CACHE.clear()
+            _LEXICON_CACHE[key] = cached
+        return cached
 
 
 def canonicalize_company(

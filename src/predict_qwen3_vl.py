@@ -14,12 +14,11 @@ from typing import Any
 os.environ.setdefault("HF_HOME", str((Path.cwd() / "artifacts" / "hf_home").resolve()))
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
-import torch
 from PIL import Image
-from peft import PeftConfig, PeftModel
-from tqdm.auto import tqdm
-from transformers import AutoProcessor, BitsAndBytesConfig, Qwen3VLForConditionalGeneration
 
+# PyTorch, transformers' model classes, peft and tqdm are imported only by the
+# transformers backend and main(): the llama-server path (app/engine.py) never
+# needs them, and importing them took about 10 s.
 from llama_server_client import DEFAULT_SERVER_URL, LlamaServerModel
 from invoice_total_fallback import (
     TotalCandidate,
@@ -69,17 +68,19 @@ from invoice_company import (
     company_crops,
     company_fallback_reasons,
     company_prompt_messages,
-    load_deployment_company_lexicon,
+    cached_deployment_company_lexicon,
     load_company_lexicon,
     parse_company_candidate,
     select_company_candidate,
 )
 from invoice_postprocessing import (
     DEFAULT_COMPANY_REGISTRY,
+    cached_company_registry,
     load_company_registry,
     postprocess_prediction,
 )
 from invoice_preprocessing import prepare_invoice_image
+from qwen_processor import load_processor
 from invoice_items import (
     FALLBACK_CATEGORY,
     apply_food_service,
@@ -316,6 +317,8 @@ def visual_resolution_kwargs(processor: Any) -> dict[str, int]:
 
 
 def _linear_patch_embed_forward(self: Any, hidden_states: torch.Tensor) -> torch.Tensor:
+    import torch
+
     weight = self.proj.weight
     hidden_states = hidden_states.reshape(-1, weight[0].numel()).to(dtype=weight.dtype)
     return torch.nn.functional.linear(
@@ -330,6 +333,8 @@ def use_linear_patch_embedding(model: Any) -> int:
     cuDNN runs this fp16 Conv3d in over a minute per image; the product takes
     milliseconds. Returns the number of patched modules.
     """
+
+    import torch
 
     patched = 0
     for module in model.modules():
@@ -352,16 +357,22 @@ def generate_text(
     prompt: str,
     image: Image.Image,
     max_new_tokens: int,
+    max_pixels: int | None = None,
 ) -> str:
+    """One greedy generation with ``image`` at most ``max_pixels`` (the processor's budget if None)."""
+
     if isinstance(model, LlamaServerModel):
-        return model.generate(processor, prompt, image, max_new_tokens)
-    inputs = processor(
-        text=[prompt],
-        images=[image],
-        return_tensors="pt",
-        truncation=True,
-        **visual_resolution_kwargs(processor),
-    ).to("cuda")
+        return model.generate(processor, prompt, image, max_new_tokens, max_pixels=max_pixels)
+    import torch
+
+    with temporary_processor_max_pixels(processor, max_pixels):
+        inputs = processor(
+            text=[prompt],
+            images=[image],
+            return_tensors="pt",
+            truncation=True,
+            **visual_resolution_kwargs(processor),
+        ).to("cuda")
     with torch.inference_mode():
         generated = model.generate(
             **inputs,
@@ -376,6 +387,8 @@ def generate_text(
 def generate_text_only(model: Any, processor: Any, prompt: str, max_new_tokens: int) -> str:
     if isinstance(model, LlamaServerModel):
         return model.generate_text_only(prompt, max_new_tokens)
+    import torch
+
     inputs = processor(text=[prompt], return_tensors="pt").to("cuda")
     with torch.inference_mode():
         generated = model.generate(
@@ -405,8 +418,7 @@ def extract_items(
 
     started = time.perf_counter()
     prompt = processor.apply_chat_template(items_messages(), tokenize=False, add_generation_prompt=True)
-    with temporary_processor_max_pixels(processor, max_pixels):
-        raw_items = generate_text(model, processor, prompt, image, max_new_tokens)
+    raw_items = generate_text(model, processor, prompt, image, max_new_tokens, max_pixels)
     items = parse_items_output(raw_items)
     timings = {"items_seconds": time.perf_counter() - started, "category_seconds": 0.0}
     raw_categories = ""
@@ -492,19 +504,23 @@ def generate_text_batch(
     prompt: str,
     images: list[Image.Image],
     max_new_tokens: int,
+    max_pixels: int | None = None,
 ) -> list[str]:
     """Generate the same focused prompt for several crops in one CUDA pass."""
 
     if len(images) == 1 or isinstance(model, LlamaServerModel):
-        return [generate_text(model, processor, prompt, image, max_new_tokens) for image in images]
-    inputs = processor(
-        text=[prompt] * len(images),
-        images=images,
-        return_tensors="pt",
-        padding=True,
-        truncation=True,
-        **visual_resolution_kwargs(processor),
-    ).to("cuda")
+        return [generate_text(model, processor, prompt, image, max_new_tokens, max_pixels) for image in images]
+    import torch
+
+    with temporary_processor_max_pixels(processor, max_pixels):
+        inputs = processor(
+            text=[prompt] * len(images),
+            images=images,
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            **visual_resolution_kwargs(processor),
+        ).to("cuda")
     with torch.inference_mode():
         generated = model.generate(
             **inputs,
@@ -522,15 +538,20 @@ def generate_crop_batch(
     prompt: str,
     images: list[Image.Image],
     max_new_tokens: int,
+    max_pixels: int | None = None,
 ) -> tuple[list[str], bool]:
     """Try a crop batch and fall back to sequential generation after CUDA OOM."""
 
+    if isinstance(model, LlamaServerModel):
+        return generate_text_batch(model, processor, prompt, images, max_new_tokens, max_pixels), len(images) > 1
+    import torch
+
     try:
-        return generate_text_batch(model, processor, prompt, images, max_new_tokens), len(images) > 1
+        return generate_text_batch(model, processor, prompt, images, max_new_tokens, max_pixels), len(images) > 1
     except torch.OutOfMemoryError:
         torch.cuda.empty_cache()
         return [
-            generate_text(model, processor, prompt, image, max_new_tokens)
+            generate_text(model, processor, prompt, image, max_new_tokens, max_pixels)
             for image in images
         ], False
 
@@ -543,6 +564,7 @@ def recover_company(
     max_new_tokens: int,
     min_agreement: int,
     batch_size: int,
+    max_pixels: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     crops = company_crops(image)
     prompt = processor.apply_chat_template(
@@ -558,6 +580,7 @@ def recover_company(
             prompt,
             [crop for _, crop in chunk],
             max_new_tokens,
+            max_pixels,
         )
         used_batch = used_batch or batched
         for (crop_name, _), raw_output in zip(chunk, raw_outputs):
@@ -591,12 +614,13 @@ def recover_total(
     prompt: str,
     max_new_tokens: int,
     min_agreement: int,
+    max_pixels: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     candidates: list[TotalCandidate] = []
     selected: str | None = None
     agreement = 0
     for crop_name, crop in total_crops(image):
-        raw = generate_text(model, processor, prompt, crop, max_new_tokens)
+        raw = generate_text(model, processor, prompt, crop, max_new_tokens, max_pixels)
         value = parse_json_output(raw)["total"]
         candidate = TotalCandidate(
             crop=crop_name,
@@ -636,6 +660,7 @@ def recover_nif_roles(
     roles: tuple[str, ...] = ("seller", "buyer"),
     single_valid_roles: tuple[str, ...] = (),
     exclude: dict[str, str] | None = None,
+    max_pixels: int | None = None,
 ) -> dict[str, Any]:
     """Re-read tax IDs on crops. For ``single_valid_roles`` (roles whose first
     reading failed the checksum), one valid reading suffices when no other
@@ -672,6 +697,7 @@ def recover_nif_roles(
                 prompt=prompts[role],
                 images=[crops[name] for name in names],
                 max_new_tokens=max_new_tokens,
+                max_pixels=max_pixels,
             )
             used_batching = used_batching or batched
             for crop_name, raw in zip(names, raw_outputs):
@@ -748,13 +774,14 @@ def recover_nif_pair_once(
     processor: Any,
     image: Image.Image,
     max_new_tokens: int,
+    max_pixels: int | None = None,
 ) -> dict[str, Any]:
     """Resolve a suspected role swap with one focused full-image generation."""
 
     prompt = processor.apply_chat_template(
         nif_prompt_messages(), tokenize=False, add_generation_prompt=True
     )
-    raw = generate_text(model, processor, prompt, image, max_new_tokens)
+    raw = generate_text(model, processor, prompt, image, max_new_tokens, max_pixels)
     values = parse_nif_output(raw)
     selected: dict[str, str] = {}
     candidates: dict[str, list[dict[str, Any]]] = {"seller": [], "buyer": []}
@@ -791,6 +818,7 @@ def recover_seller_header_once(
     image: Image.Image,
     max_new_tokens: int,
     crop_ratio: float = 0.45,
+    max_pixels: int | None = None,
 ) -> dict[str, Any]:
     """Read seller identity once from a high-resolution header crop."""
 
@@ -799,7 +827,7 @@ def recover_seller_header_once(
     prompt = processor.apply_chat_template(
         seller_prompt_messages(), tokenize=False, add_generation_prompt=True
     )
-    raw = generate_text(model, processor, prompt, crop, max_new_tokens)
+    raw = generate_text(model, processor, prompt, crop, max_new_tokens, max_pixels)
     values = parse_json_output(raw)
     seller = normalize_nif(values.get("nif_seller", "")) or ""
     company = " ".join(str(values.get("company", "") or "").split())
@@ -819,6 +847,7 @@ def recover_invoice_number(
     max_new_tokens: int,
     min_agreement: int,
     batch_size: int = 2,
+    max_pixels: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     crops = invoice_number_crops(image)
     prompt = processor.apply_chat_template(
@@ -837,6 +866,7 @@ def recover_invoice_number(
             prompt=prompt,
             images=[crops[name] for name in names],
             max_new_tokens=max_new_tokens,
+            max_pixels=max_pixels,
         )
         used_batching = used_batching or batched
         for crop_name, raw in zip(names, raw_outputs):
@@ -881,6 +911,7 @@ def recover_iva_amount(
     min_agreement: int,
     batch_size: int = 2,
     strategy: str = "fast",
+    max_pixels: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     crops = (
         {"summary": iva_fast_crop(image)}
@@ -906,6 +937,7 @@ def recover_iva_amount(
             prompt=prompt,
             images=[crops[name] for name in names],
             max_new_tokens=max_new_tokens,
+            max_pixels=max_pixels,
         )
         used_batching = used_batching or batched
         for crop_name, raw in zip(names, raw_outputs):
@@ -940,6 +972,17 @@ def recover_iva_amount(
     }
 
 
+def adapter_base_model(adapter: Path) -> str | None:
+    """``base_model_name_or_path`` of a LoRA adapter folder (what peft's PeftConfig reads)."""
+
+    try:
+        config = json.loads((Path(adapter) / "adapter_config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = config.get("base_model_name_or_path") if isinstance(config, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 def load_runtime(
     adapter: Path | None,
     base_model: str,
@@ -952,15 +995,20 @@ def load_runtime(
 ) -> tuple[Any, Any]:
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
+    if adapter:
+        base_model = adapter_base_model(adapter) or base_model
+    local_processor = bool(adapter and (adapter / "preprocessor_config.json").exists())
+    if backend == "llama-server" and local_processor:
+        # The chat template and resize rule only: no PyTorch, no transformers.
+        processor = load_processor(adapter, min_pixels=min_pixels, max_pixels=max_pixels)
+        return LlamaServerModel(server_url), processor
+    import torch
+    from transformers import AutoProcessor
+
     if backend == "transformers" and not torch.cuda.is_available():
         raise RuntimeError("Inference is configured for CUDA")
-    if adapter:
-        base_model = PeftConfig.from_pretrained(adapter).base_model_name_or_path
-    processor_source = (
-        adapter if adapter and (adapter / "preprocessor_config.json").exists() else base_model
-    )
     processor = AutoProcessor.from_pretrained(
-        processor_source,
+        adapter if local_processor else base_model,
         min_pixels=min_pixels,
         max_pixels=max_pixels,
         cache_dir=cache_dir,
@@ -969,6 +1017,9 @@ def load_runtime(
         processor.tokenizer.padding_side = "left"
     if backend == "llama-server":
         return LlamaServerModel(server_url), processor
+    from peft import PeftModel
+    from transformers import BitsAndBytesConfig, Qwen3VLForConditionalGeneration
+
     if precision not in {"4bit", "fp16"}:
         raise ValueError("precision must be '4bit' or 'fp16'")
     model_options: dict[str, Any] = {}
@@ -1084,11 +1135,11 @@ def predict_invoice_image(
         registry = {}
         lexicon = CompanyLexicon(companies=(), aliases={})
     else:
-        registry = company_registry if company_registry is not None else load_company_registry()
+        registry = company_registry if company_registry is not None else cached_company_registry()
         lexicon = (
             company_lexicon
             if company_lexicon is not None
-            else load_deployment_company_lexicon()
+            else cached_deployment_company_lexicon()
         )
     working_image, preprocessing_audit = prepare_invoice_image(image, image_focus)
     prediction_started = time.perf_counter()
@@ -1097,8 +1148,7 @@ def predict_invoice_image(
         tokenize=False,
         add_generation_prompt=True,
     )
-    with temporary_processor_max_pixels(processor, primary_max_pixels):
-        raw = generate_text(model, processor, prompt, working_image, max_new_tokens)
+    raw = generate_text(model, processor, prompt, working_image, max_new_tokens, primary_max_pixels)
     timings: dict[str, float] = {
         "primary_seconds": time.perf_counter() - prediction_started,
         "iva_fallback_seconds": 0.0,
@@ -1133,6 +1183,7 @@ def predict_invoice_image(
             prompt=total_prompt,
             max_new_tokens=total_fallback_max_new_tokens,
             min_agreement=total_fallback_min_agreement,
+            max_pixels=fallback_max_pixels,
         )
         total_audit = {
             "triggered": True,
@@ -1189,6 +1240,7 @@ def predict_invoice_image(
             min_agreement=iva_fallback_min_agreement,
             batch_size=fallback_batch_size,
             strategy=iva_fallback_strategy,
+            max_pixels=fallback_max_pixels,
         )
         timings["iva_fallback_seconds"] = (
             time.perf_counter() - iva_fallback_started
@@ -1241,14 +1293,14 @@ def predict_invoice_image(
     }
     if seller_header_fallback and seller_header_reasons.intersection(initial_nif_reasons):
         seller_header_started = time.perf_counter()
-        with temporary_processor_max_pixels(processor, fallback_max_pixels):
-            recovery = recover_seller_header_once(
-                model=model,
-                processor=processor,
-                image=working_image,
-                max_new_tokens=seller_header_fallback_max_new_tokens,
-                crop_ratio=seller_header_crop_ratio,
-            )
+        recovery = recover_seller_header_once(
+            model=model,
+            processor=processor,
+            image=working_image,
+            max_new_tokens=seller_header_fallback_max_new_tokens,
+            crop_ratio=seller_header_crop_ratio,
+            max_pixels=fallback_max_pixels,
+        )
         timings["seller_header_fallback_seconds"] = (
             time.perf_counter() - seller_header_started
         )
@@ -1311,6 +1363,7 @@ def predict_invoice_image(
                 processor=processor,
                 image=working_image,
                 max_new_tokens=nif_fallback_max_new_tokens,
+                max_pixels=fallback_max_pixels,
             )
         else:
             roles: list[str] = []
@@ -1341,6 +1394,7 @@ def predict_invoice_image(
                     "seller": normalize_nif(original_nifs["buyer"]) or "",
                     "buyer": normalize_nif(original_nifs["seller"]) or "",
                 },
+                max_pixels=fallback_max_pixels,
             )
         selected_nifs = recovery["selected"]
         changes: dict[str, dict[str, str]] = {}
@@ -1441,6 +1495,7 @@ def predict_invoice_image(
             max_new_tokens=invoice_fallback_max_new_tokens,
             min_agreement=invoice_fallback_min_agreement,
             batch_size=fallback_batch_size,
+            max_pixels=fallback_max_pixels,
         )
         invoice_audit = {
             "triggered": True,
@@ -1483,6 +1538,7 @@ def predict_invoice_image(
             max_new_tokens=company_fallback_max_new_tokens,
             min_agreement=company_fallback_min_agreement,
             batch_size=fallback_batch_size,
+            max_pixels=fallback_max_pixels,
         )
         company_audit = {
             "triggered": True,
@@ -1545,6 +1601,9 @@ def predict_invoice_image(
 
 
 def main() -> None:
+    import torch
+    from tqdm.auto import tqdm
+
     args = parse_args()
     if args.backend == "transformers" and not torch.cuda.is_available():
         raise RuntimeError("Inference is configured for CUDA")

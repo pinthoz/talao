@@ -1,8 +1,9 @@
 """Generate with a GGUF model served by a local llama.cpp ``llama-server``.
 
-The Hugging Face processor still builds the prompt and decides the image size,
-so llama.cpp receives the same chat template, pixels, and visual token budget
-as the transformers path. Only the forward passes move to llama.cpp.
+The processor (qwen_processor.ChatProcessor, or the Hugging Face one) still
+builds the prompt and decides the image size, so llama.cpp receives the same
+chat template, pixels, and visual token budget as the transformers path. Only
+the forward passes move to llama.cpp.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import urllib.request
 from typing import Any
 
 from PIL import Image
+
+from qwen_processor import image_sizer
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8089"
 HF_IMAGE_PLACEHOLDER = "<|vision_start|><|image_pad|><|vision_end|>"
@@ -59,13 +62,14 @@ def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5)
 
 
 def processor_image_size(processor: Any, image: Image.Image, max_pixels: int | None) -> tuple[int, int]:
-    """Return the (width, height) the Hugging Face processor would resize this image to."""
+    """Return the (width, height) the Hugging Face processor would resize this image to.
 
-    kwargs = {"max_pixels": max_pixels} if max_pixels else {}
-    grid = processor.image_processor(images=[image], return_tensors="pt", **kwargs)["image_grid_thw"]
-    _, grid_height, grid_width = (int(value) for value in grid[0])
-    patch = int(processor.image_processor.patch_size)
-    return grid_width * patch, grid_height * patch
+    Qwen's resize rule as arithmetic (qwen_processor.smart_resize) on the
+    processor's patch size, merge size and pixel budget: the same size as
+    running the image processor, without its 0.2-0.3 s on a 12 MP photo.
+    """
+
+    return image_sizer(processor.image_processor).output_size(image.size, max_pixels)
 
 
 class LlamaServerModel:
@@ -114,8 +118,14 @@ class LlamaServerModel:
         result = _request_json(f"{self.url}/completion", body, timeout=self.timeout)
         return result["content"]
 
-    def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int) -> str:
-        max_pixels = getattr(getattr(processor, "image_processor", None), "max_pixels", None)
+    def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int,
+                 *, max_pixels: int | None = None) -> str:
+        """Greedy completion of ``prompt`` with ``image`` at most ``max_pixels`` (the processor's budget if None).
+
+        The budget is an argument, not processor state, so one processor
+        serves every slot at once.
+        """
+
         size = processor_image_size(processor, image, max_pixels)
         resized = image.convert("RGB").resize(size, Image.BICUBIC)
         buffer = io.BytesIO()

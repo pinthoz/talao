@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import torch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -22,12 +21,12 @@ from predict_qwen3_vl import generate_text, generate_text_batch  # noqa: E402
 
 
 class FakeImageProcessor:
-    patch_size = 16
-    max_pixels = 1003520
+    """The attributes of transformers' Qwen2VLImageProcessorFast that decide the size."""
 
-    def __call__(self, images, return_tensors, max_pixels=None):
-        self.seen_max_pixels = max_pixels
-        return {"image_grid_thw": torch.tensor([[1, 6, 4]])}
+    patch_size = 16
+    merge_size = 2
+    min_pixels = 50176
+    max_pixels = 1003520
 
 
 class FakeProcessor:
@@ -56,11 +55,17 @@ class LlamaServerClientTests(unittest.TestCase):
     def setUp(self) -> None:
         self.model = LlamaServerModel("http://server:1/", props={"media_marker": "<__m__>", "model_path": "v20.gguf"})
 
-    def test_image_size_follows_the_processor_grid(self) -> None:
+    def test_image_size_follows_the_processor_rule(self) -> None:
         processor = FakeProcessor()
-        size = processor_image_size(processor, Image.new("RGB", (300, 500)), 602112)
-        self.assertEqual(size, (64, 96))
-        self.assertEqual(processor.image_processor.seen_max_pixels, 602112)
+        # Sides rounded to multiples of 32 within the budget.
+        self.assertEqual(processor_image_size(processor, Image.new("RGB", (300, 500)), 602112), (288, 512))
+        # A 12 MP photo shrinks to the budget, keeping the aspect ratio.
+        width, height = processor_image_size(processor, Image.new("RGB", (3024, 4032)), None)
+        self.assertEqual((width, height), (864, 1152))
+        self.assertLessEqual(width * height, 1003520)
+        self.assertEqual(processor_image_size(processor, Image.new("RGB", (3024, 4032)), 602112), (672, 896))
+        # A tiny image grows to min_pixels.
+        self.assertEqual(processor_image_size(processor, Image.new("RGB", (30, 50)), None), (192, 320))
 
     def test_slots_come_from_the_server(self) -> None:
         self.assertEqual(self.model.slots, 1)
@@ -94,8 +99,22 @@ class LlamaServerClientTests(unittest.TestCase):
         self.assertEqual(batch, ['{"total":"1,00"}'] * 2)
         self.assertEqual(sent["url"], "http://server:1/completion")
         png = base64.b64decode(sent["body"]["prompt"]["multimodal_data"][0])
-        self.assertEqual(Image.open(io.BytesIO(png)).size, (64, 96))
-        self.assertEqual(self.model.last_timings["image_size"], [64, 96])
+        self.assertEqual(Image.open(io.BytesIO(png)).size, (192, 320))
+        self.assertEqual(self.model.last_timings["image_size"], [192, 320])
+
+    def test_pixel_budget_is_an_argument(self) -> None:
+        sent = {}
+
+        def fake_urlopen(request, timeout):
+            sent["body"] = json.loads(request.data)
+            return FakeResponse({"content": "{}"})
+
+        processor = FakeProcessor()
+        with patch("llama_server_client.urllib.request.urlopen", fake_urlopen):
+            generate_text(self.model, processor, PROMPT, Image.new("RGB", (3024, 4032)), 64, 602112)
+        png = base64.b64decode(sent["body"]["prompt"]["multimodal_data"][0])
+        self.assertEqual(Image.open(io.BytesIO(png)).size, (672, 896))
+        self.assertEqual(processor.image_processor.max_pixels, 1003520)  # untouched
 
 
 if __name__ == "__main__":
