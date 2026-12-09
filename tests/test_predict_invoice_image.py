@@ -148,6 +148,26 @@ class NifRereadTests(unittest.TestCase):
         self.assertEqual(len(model.calls), 1)
 
 
+class CompanyConflictTests(unittest.TestCase):
+    def test_a_name_inside_a_shop_name_is_no_seller_conflict(self) -> None:
+        # "amelia" (514355719) is in the lexicon and the registry; "Farmácia
+        # Amélia" with another NIF is another shop, not a misread seller.
+        from invoice_company import load_deployment_company_lexicon
+        from invoice_postprocessing import load_company_registry
+
+        model = FakeModel({"main": main_answer(company="Farmácia Amélia", nif_seller="152455256")})
+        result = predict(model, load_deployment_company_lexicon(), load_company_registry())
+        self.assertEqual(result["nif_fallback"]["reasons"], [])
+        self.assertEqual(len(model.calls), 1)
+        conflict = FakeModel({
+            "main": main_answer(company="Amélia", nif_seller="152455256"),
+            "seller": {"nif_seller": "514355719", "seller_evidence": "NIF"},
+        })
+        result = predict(conflict, load_deployment_company_lexicon(), load_company_registry())
+        self.assertIn("seller_company_conflict", result["nif_fallback"]["reasons"])
+        self.assertEqual(result["prediction"]["nif_seller"], "514355719")
+
+
 class RecoveryTests(unittest.TestCase):
     def test_recover_nif_roles_needs_agreement_or_a_single_valid_reading(self) -> None:
         image = Image.new("RGB", (100, 200))

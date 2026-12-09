@@ -152,9 +152,14 @@ def canonicalize_company(
         if not candidate:
             continue
         padded_candidate = f" {candidate} "
-        if padded_candidate in padded_value and len(candidate.split()) == 1:
-            score = 0.96 if normalized.startswith(candidate + " ") else 0.93
-            scored.append((score, company, "prediction_contains_canonical"))
+        # A one-word name ("galp", "amelia", "aki") stands for a longer one only
+        # when the longer one starts with it ("Galp Energia", "Worten
+        # Equipamentos"): inside a name it is usually a person's or a place's
+        # ("Farmácia Amélia", "Talho Aki"), and matching it there invented a
+        # seller conflict and a re-read.
+        if len(candidate.split()) == 1 and padded_candidate in padded_value:
+            if normalized.startswith(candidate + " "):
+                scored.append((0.96, company, "prediction_contains_canonical"))
             continue
         if padded_value in padded_candidate and len(normalized) >= 4:
             coverage = len(normalized) / max(1, len(candidate))
