@@ -13,13 +13,12 @@ single model call, exactly as before.
 
 from __future__ import annotations
 
-import re
-from datetime import date
 from typing import Any, Callable, Mapping
 
 from PIL import Image, ImageOps
 
 from invoice_amounts import parse_amount
+from invoice_dates import is_valid_date
 from invoice_nif_fallback import normalize_nif
 
 
@@ -50,21 +49,6 @@ def apply_rotation(image: Image.Image, rotation_ccw: int) -> Image.Image:
     return image.transpose(_TRANSPOSE[rotation_ccw])
 
 
-def _valid_date(value: Any) -> bool:
-    text = str(value or "").strip()
-    for pattern, order in ((r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", (0, 1, 2)),
-                           (r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", (2, 1, 0))):
-        match = re.fullmatch(pattern, text)
-        if match:
-            parts = [int(part) for part in match.groups()]
-            try:
-                date(parts[order[0]], parts[order[1]], parts[order[2]])
-                return True
-            except ValueError:
-                return False
-    return False
-
-
 def plausibility_score(prediction: Mapping[str, Any]) -> int:
     """Score how readable a prediction looks; upside-down photos score low."""
 
@@ -75,7 +59,7 @@ def plausibility_score(prediction: Mapping[str, Any]) -> int:
         score += 2
     if iva is not None and iva >= 0 and (total is None or iva < total):
         score += 1
-    if _valid_date(prediction.get("date")):
+    if is_valid_date(prediction.get("date")):
         score += 2
     if normalize_nif(prediction.get("nif_seller")):
         score += 2

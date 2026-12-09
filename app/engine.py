@@ -217,6 +217,7 @@ class Engine:
             "plausibility": {str(r): score for r, score in scores}}
 
     def extract(self, data: bytes, with_items: bool) -> dict[str, Any]:
+        from invoice_dates import normalize_date
         from invoice_nif_fallback import normalize_nif
         from invoice_preprocessing import prepare_invoice_image
         from invoice_items import items_total_check, receipt_category
@@ -289,6 +290,8 @@ class Engine:
                 items["total_check"] = items_total_check(items["items"], total)
                 items["receipt_category"] = receipt_category(items["items"])
             prediction = {field: str(result["prediction"].get(field) or "") for field in FIELDS}
+            # YYYY-MM-DD, as the page's date fields and /v1 expect; other text stays as read.
+            prediction["date"] = normalize_date(prediction["date"])
             return {
                 "model": {"id": model["id"], "name": model["name"]},
                 "fields": prediction,
