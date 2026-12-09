@@ -8,7 +8,8 @@ import { useToast } from "../../context/Toasts";
 import * as api from "../../lib/api";
 import { copyJson, downloadCsv } from "../../lib/exports";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, prefersReducedMotion, seconds, turnLabel } from "../../lib/format";
-import { isLandscape, makePhoto, makeThumb, uprightPhotoUrl } from "../../lib/image";
+import { takeHandedOver } from "../../lib/handover";
+import { openPhoto } from "../../lib/image";
 import { useT } from "../../lib/i18n";
 import { sound } from "../../lib/sound";
 import type { ReadState, Reading } from "../../lib/types";
@@ -30,7 +31,7 @@ export function ReadPage() {
   const toast = useToast();
   const t = useT();
   const { items: withItems } = useSettings();
-  const { status, served, setReading, refresh } = useServer();
+  const { status, served, acquireReading, refresh } = useServer();
   const { keep } = useArchive();
   const navigate = useNavigate();
 
@@ -38,28 +39,41 @@ export function ReadPage() {
   // The line above the printer, kept as a function so it follows a language switch.
   const [line, setLineRender] = useState<(() => ReactNode) | null>(null);
   const setLine = useCallback((render: (() => ReactNode) | null) => setLineRender(() => render), []);
+  // What a screen reader hears: a short line when a reading starts and ends (not the ticking timer).
+  const [announce, setAnnounce] = useState("");
   const [photo, setPhoto] = useState<Shown | null>(null);
   const [current, setCurrent] = useState<Reading | null>(null);
   const [printKey, setPrintKey] = useState(0);
   const [printed, setPrinted] = useState(false);
   const objectUrl = useRef<string | null>(null);
+  const alive = useRef(true);
   const stateRef = useRef(state);
   stateRef.current = state;
 
   // The stylesheet reads the page's state from <body data-state>.
   useEffect(() => {
     document.body.dataset.state = state;
-    setReading(state === "reading");
     if (state === "reading") sound.beep();
-  }, [state, setReading]);
-  useEffect(() => () => { document.body.dataset.state = "empty"; setReading(false); }, [setReading]);
+  }, [state]);
+  useEffect(() => () => { document.body.dataset.state = "empty"; }, []);
+  // No switching models while this page reads (the batch holds its own count).
+  useEffect(() => (state === "reading" ? acquireReading() : undefined), [state, acquireReading]);
 
   const showPhoto = useCallback((src: string, caption: ReactNode) => {
+    // A reading that ends after the page closed: nothing to show it in.
+    if (!alive.current) { if (src.startsWith("blob:")) URL.revokeObjectURL(src); return; }
     if (objectUrl.current && objectUrl.current !== src) URL.revokeObjectURL(objectUrl.current);
     objectUrl.current = src.startsWith("blob:") ? src : null;
     setPhoto({ src, caption });
   }, []);
-  useEffect(() => () => { if (objectUrl.current) URL.revokeObjectURL(objectUrl.current); }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+      objectUrl.current = null;
+    };
+  }, []);
 
   const print = useCallback((reading: Reading) => {
     setCurrent(reading);
@@ -70,15 +84,17 @@ export function ReadPage() {
   const readFile = useCallback(async (file: File | undefined) => {
     if (!file) return;
     if (stateRef.current === "reading" || status?.switching) { toast(t("Espera que acabe.")); return; }
-    if (!ACCEPTED_TYPES.includes(file.type)) { toast(t("Usa uma foto JPG, PNG ou WebP.")); return; }
-    if (file.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB.")); return; }
+    if (!ACCEPTED_TYPES.includes(file.type)) { toast(t("Usa uma foto JPG, PNG ou WebP."), "error"); return; }
+    if (file.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB."), "error"); return; }
     const name = file.name || t("imagem colada");
     showPhoto(URL.createObjectURL(file), <><span>{name}</span><span>{Math.round(file.size / 1024)} KB</span></>);
     setCurrent(null);
     setState("reading");
+    stateRef.current = "reading";
+    setAnnounce(t("A ler a fatura…"));
     const started = performance.now();
     // The server turns a landscape photo upright before reading it.
-    const landscape = await isLandscape(file);
+    let landscape = false;
     const tick = () => {
       const elapsed = (performance.now() - started) / 1000;
       setLine(() => <>
@@ -87,32 +103,53 @@ export function ReadPage() {
     };
     tick();
     const timer = window.setInterval(tick, 100);
+    // Decoded once: the upload (smaller, if the photo is large), the orientation,
+    // the thumbnail, the upright view and the photo kept all come from it.
+    const opened = await openPhoto(file);
+    landscape = opened?.landscape ?? false;
+    let keeping = false;
     try {
-      const result = await api.extract(file, withItems);
-      const reading: Reading = {
-        id: `${Date.now()}`, when: new Date().toISOString(), name,
-        thumb: await makeThumb(file, result.rotation), ...result,
-      };
-      if (result.rotation) {
-        const upright = await uprightPhotoUrl(file, result.rotation);
-        if (upright) showPhoto(upright, <><span>{name}</span><span>{t("endireitada · {turn}", { turn: turnLabel(result.rotation) })}</span></>);
-      }
+      const result = await api.extract(opened?.upload ?? file, withItems);
+      const rotation = result.rotation;
+      const [thumb, upright] = await Promise.all([
+        opened ? opened.thumb(rotation) : Promise.resolve(""),
+        opened && rotation ? opened.uprightUrl(rotation) : Promise.resolve(null),
+      ]);
+      const reading: Reading = { id: `${Date.now()}`, when: new Date().toISOString(), name, thumb, ...result };
+      if (upright) showPhoto(upright, <><span>{name}</span><span>{t("endireitada · {turn}", { turn: turnLabel(rotation) })}</span></>);
       window.clearInterval(timer);
       setState("done");
       setLine(() => <>
         {t("lido em")} <b>{seconds(result.seconds.total)}</b>
-        {result.rotation === 180 ? t(" · estava de pernas para o ar, endireitei-a") : result.rotation ? t(" · estava deitada, endireitei-a") : ""}
+        {rotation === 180 ? t(" · estava de pernas para o ar, endireitei-a") : rotation ? t(" · estava deitada, endireitei-a") : ""}
       </>);
+      setAnnounce(t("Lida em {s}.", { s: seconds(result.seconds.total) }));
       print(reading);
-      void makePhoto(file, result.rotation).then((photo) => keep(reading, photo || undefined));
+      // Saved with its photo as soon as that is ready; edits made meanwhile go with
+      // it or after it, never before (the history queues the saves of one reading).
+      const kept = opened?.photo(rotation);
+      keeping = true;
+      void keep(reading, kept).finally(() => opened?.close());
     } catch (error) {
       window.clearInterval(timer);
       setState("error");
       const message = error instanceof Error ? error.message : "";
       setLine(() => <span className="err">{message || t("Erro ao ler a fatura.")}</span>);
+      setAnnounce(message || t("Erro ao ler a fatura."));
       void refresh();
+    } finally {
+      if (!keeping) opened?.close();
     }
   }, [status?.switching, served, withItems, toast, t, showPhoto, print, keep, refresh, setLine]);
+
+  // A photo dropped on another view comes here to be read.
+  const tookHandover = useRef(false);
+  useEffect(() => {
+    if (tookHandover.current) return;
+    tookHandover.current = true;
+    const file = takeHandedOver();
+    if (file) void readFile(file);
+  }, [readFile]);
 
   // Drop anywhere on the page, or paste an image.
   const read = useRef(readFile);
@@ -187,12 +224,13 @@ export function ReadPage() {
   return (
     <>
       <main className="desk">
+        <p className="visually-hidden" role="status">{announce}</p>
         <section className="stage">
           <PaperTable active={state === "empty"} />
           <DropZone onFile={(file) => void readFile(file)} />
           {photo && state !== "empty" && <Photo src={photo.src} caption={photo.caption} state={state} action={next} />}
         </section>
-        <aside className="out" aria-live="polite">
+        <aside className="out">
           <p className="status">{line?.()}</p>
           <Printer />
           <div className="feed">

@@ -1,13 +1,13 @@
 // Every reading kept: search, filter by category and dates, sort, open, export.
 // The filters live in the URL (/historico?category=casa&date_from=...), so the
 // spending view can link straight to "what made up this bar".
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "@/lib/router";
 import { useArchive } from "../../context/Archive";
 import * as api from "../../lib/api";
 import { dayLabel, euro } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import type { HistoryFilters, ReadingsPage } from "../../lib/types";
+import type { HistoryFilters, Reading, ReadingsPage } from "../../lib/types";
 import { CATEGORIES, CategoryIcon, TicketIcon } from "../icons";
 import { DateField } from "../DateField";
 import { Select } from "../Select";
@@ -24,6 +24,12 @@ const SORTS: { value: string; label: string }[] = [
 ];
 const PAGE = 50;
 
+/** Pages fetched while readings were added can overlap: each reading once. */
+function unique(readings: Reading[]): Reading[] {
+  const seen = new Set<string>();
+  return readings.filter((reading) => !seen.has(reading.id) && Boolean(seen.add(reading.id)));
+}
+
 export function HistoryPage() {
   usePageState();
   const t = useT();
@@ -33,9 +39,16 @@ export function HistoryPage() {
   // Opened from the spending page (a day, a category, a month...): a way back to it.
   const fromSpending = params.get("from") === "despesas";
   const [page, setPage] = useState<ReadingsPage | null>(null);
-  const [limit, setLimit] = useState(PAGE);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState(params.get("q") ?? "");
+  // The URL as it is now (or as the last change made it, until the router
+  // catches up), for changes made from a timer set renders ago.
+  const latestParams = useRef(params);
+  const seenParams = useRef(params);
+  if (seenParams.current !== params) { seenParams.current = params; latestParams.current = params; }
+  const latestSetParams = useRef(setParams);
+  latestSetParams.current = setParams;
 
   const filters = useMemo<HistoryFilters>(() => {
     const [sort, order] = (params.get("sort") ?? "date:desc").split(":");
@@ -47,27 +60,54 @@ export function HistoryPage() {
   }, [params]);
   const filtered = Boolean(filters.q || filters.category || filters.date_from || filters.date_to);
 
-  const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+  // Every change starts from the URL as it is now (not as it was when the
+  // search timer was set), so a filter picked meanwhile is kept.
+  const set = useCallback((key: string, value: string) => {
+    const next = new URLSearchParams(latestParams.current);
     if (value) next.set(key, value); else next.delete(key);
-    setParams(next, { replace: true });
-    setLimit(PAGE);
-  };
+    latestParams.current = next;
+    latestSetParams.current(next, { replace: true });
+  }, []);
 
   // Search as you type, a moment after the last key.
   useEffect(() => {
-    const timer = window.setTimeout(() => { if (search !== (params.get("q") ?? "")) set("q", search); }, 300);
+    const timer = window.setTimeout(() => { if (search !== (latestParams.current.get("q") ?? "")) set("q", search); }, 300);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+  }, [search, set]);
 
+  // The list comes PAGE rows at a time. New filters start again from the first
+  // page; a change in the history fetches again the pages already shown. Only
+  // the answer to the latest request is shown.
+  const request = useRef(0);
+  const pages = useRef(1);
+  const shownFilters = useRef(filters);
   useEffect(() => {
-    let live = true;
-    api.listReadings(filters, limit)
-      .then((result) => { if (live) { setPage(result); setError(""); } })
-      .catch((failure: Error) => { if (live) setError(failure.message); });
-    return () => { live = false; };
-  }, [filters, limit, version]);
+    if (shownFilters.current !== filters) { shownFilters.current = filters; pages.current = 1; }
+    const token = ++request.current;
+    setLoadingMore(false);
+    Promise.all(Array.from({ length: pages.current }, (_, i) => api.listReadings(filters, PAGE, i * PAGE)))
+      .then((parts) => {
+        if (token !== request.current) return;
+        setPage({ ...parts[0], readings: unique(parts.flatMap((part) => part.readings)) });
+        setError("");
+      })
+      .catch((failure: Error) => { if (token === request.current) setError(failure.message); });
+  }, [filters, version]);
+
+  const showMore = () => {
+    if (!page || loadingMore) return;
+    const token = request.current;
+    setLoadingMore(true);
+    api.listReadings(filters, PAGE, page.readings.length)
+      .then((more) => {
+        if (token !== request.current) return;
+        pages.current += 1;
+        setPage((shown) => shown && { ...more, readings: unique([...shown.readings, ...more.readings]) });
+        setError("");
+      })
+      .catch((failure: Error) => { if (token === request.current) setError(failure.message); })
+      .finally(() => { if (token === request.current) setLoadingMore(false); });
+  };
 
   return (
     <main className="page with-spike">
@@ -76,7 +116,12 @@ export function HistoryPage() {
         <div className="ticket-row back-row">
           <button type="button" className="ticket quiet" onClick={() => {
             // One step back when this tab came from the spending page; else to it.
-            if (sessionStorage.getItem("talao.from-spending")) { sessionStorage.removeItem("talao.from-spending"); navigate(-1); } else navigate("/despesas");
+            let back = false;
+            try {
+              back = Boolean(sessionStorage.getItem("talao.from-spending"));
+              sessionStorage.removeItem("talao.from-spending");
+            } catch { /* storage blocked: go to the page itself */ }
+            if (back) navigate(-1); else navigate("/despesas");
           }}>
             <TicketIcon name="back" />{t("voltar às despesas")}
           </button>
@@ -132,7 +177,7 @@ export function HistoryPage() {
           {page.readings.map((reading) => (
             <li key={reading.id}>
               <Link to={`/historico/${encodeURIComponent(reading.id)}`} className="ledger-row">
-                <img src={reading.thumb || undefined} alt="" />
+                <img src={api.thumbSrc(reading)} alt="" loading="lazy" />
                 <span className="ledger-date">{reading.fields.date ? dayLabel(reading.fields.date) : t("sem data")}</span>
                 <span className="ledger-who">
                   <b>{reading.fields.company || t("sem emitente")}</b>
@@ -149,7 +194,7 @@ export function HistoryPage() {
       )}
       {page && page.readings.length < page.total && (
         <div className="ticket-row center">
-          <button type="button" className="ticket" onClick={() => setLimit((l) => l + PAGE)}>
+          <button type="button" className="ticket" onClick={showMore} disabled={loadingMore} aria-busy={loadingMore}>
             <TicketFace icon="more" kicker={t("faltam {n}", { n: page.total - page.readings.length })}>{t("mostrar mais")}</TicketFace>
           </button>
         </div>

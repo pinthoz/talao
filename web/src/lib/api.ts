@@ -27,11 +27,12 @@ export const switchModel = (id: string) =>
     body: JSON.stringify({ id }),
   });
 
-export const extract = (file: File, items: boolean) =>
+/** Read a photo: the file, or the smaller JPEG lib/image.ts made of a large one. */
+export const extract = (image: Blob, items: boolean) =>
   call<ReadResult>(`/api/extract?items=${items ? 1 : 0}`, {
     method: "POST",
-    headers: { "Content-Type": file.type },
-    body: file,
+    headers: { "Content-Type": image.type || "image/jpeg" },
+    body: image,
   });
 
 // -- the history (kept by the app, in SQLite) ---------------------------------------
@@ -48,6 +49,13 @@ export const listReadings = (filters: HistoryFilters = {}, limit = 50, offset = 
 export const getReading = (id: string) => call<Reading>(`/api/readings/${encodeURIComponent(id)}`);
 
 export const photoUrl = (id: string) => `/api/readings/${encodeURIComponent(id)}/photo`;
+
+export const thumbUrl = (id: string) => `/api/readings/${encodeURIComponent(id)}/thumb`;
+
+/** A reading's thumbnail: the lists carry only has_thumb (the image is fetched, and
+ *  cached, by URL); a reading made on this page still has its own. */
+export const thumbSrc = (reading: Reading) =>
+  reading.thumb || (reading.has_thumb ? thumbUrl(reading.id) : undefined);
 
 /** Save (or update) a reading; photo is a JPEG data URL, sent once with a new reading. */
 export const saveReading = (reading: Reading, photo?: string) =>

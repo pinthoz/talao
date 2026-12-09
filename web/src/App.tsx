@@ -1,5 +1,6 @@
 // The app's frame: the header on every view, then the view for the URL.
 import { Navigate, Route, Routes } from "react-router-dom";
+import { DropAnywhere } from "./components/DropAnywhere";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { ReadPage } from "./components/read/ReadPage";
@@ -38,6 +39,7 @@ export function App() {
           <BatchProvider>
             <Header />
             <AppDownNotice />
+            <DropAnywhere />
             <Routes>
               <Route path="/" element={<ReadPage />} />
               <Route path="/historico" element={<HistoryPage />} />

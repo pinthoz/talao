@@ -11,8 +11,10 @@ interface ServerValue {
   /** The app itself (FastAPI) does not answer: nothing works until it runs. */
   appDown: boolean;
   served: ModelInfo | undefined;
+  /** Some reading is in progress (the reading page's, the batch's...). */
   reading: boolean;
-  setReading: (on: boolean) => void;
+  /** Count one reading in progress until the returned release is called (once). */
+  acquireReading: () => () => void;
   refresh: () => Promise<void>;
   switchTo: (id: string) => Promise<void>;
 }
@@ -23,9 +25,21 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [appDown, setAppDown] = useState(false);
-  const [reading, setReading] = useState(false);
+  // Every reader holds a count, so one finishing does not clear another's.
+  const [readers, setReaders] = useState(0);
+  const reading = readers > 0;
   const readingRef = useRef(false);
   readingRef.current = reading;
+
+  const acquireReading = useCallback(() => {
+    let held = true;
+    setReaders((n) => n + 1);
+    return () => {
+      if (!held) return;
+      held = false;
+      setReaders((n) => Math.max(0, n - 1));
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -56,7 +70,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       setStatus({ ...next, can_switch: status.can_switch });
       toast(t("{name} pronto", { name: model.name }));
     } catch (error) {
-      toast(error instanceof Error ? error.message : t("Não consegui trocar de modelo."));
+      toast(error instanceof Error ? error.message : t("Não consegui trocar de modelo."), "error");
     }
     await refresh();
   }, [status, refresh, toast]);
@@ -70,8 +84,8 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, [status, served]);
 
   const value = useMemo(
-    () => ({ status, appDown, served, reading, setReading, refresh, switchTo }),
-    [status, appDown, served, reading, refresh, switchTo],
+    () => ({ status, appDown, served, reading, acquireReading, refresh, switchTo }),
+    [status, appDown, served, reading, acquireReading, refresh, switchTo],
   );
   return <ServerContext.Provider value={value}>{children}</ServerContext.Provider>;
 }

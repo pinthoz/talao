@@ -4,7 +4,7 @@
 // full-resolution file); the wheel changes how much. On a touch screen the glass
 // sits above the finger. Without the loupe, a click opens the photo at its own
 // size in a viewer that scrolls.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../lib/i18n";
 import type { ReadState } from "../../lib/types";
@@ -128,6 +128,30 @@ export function Photo({ src, caption, state, action }: PhotoProps) {
     return () => { document.documentElement.style.overflow = ""; };
   }, [viewer]);
 
+  // The viewer keeps the focus inside while open, and gives it back on closing.
+  const dialog = useRef<HTMLDivElement>(null);
+  const isOpen = viewer !== "off";
+  useEffect(() => {
+    if (!isOpen) return;
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.querySelector<HTMLButtonElement>("[data-close]")?.focus();
+    return () => { if (before?.isConnected) before.focus(); };
+  }, [isOpen]);
+  const trapFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const stops = [...(dialog.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.current?.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.current?.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLImageElement>) => {
     if (!magnifying) return;
     if (event.pointerType === "touch") {
@@ -144,12 +168,19 @@ export function Photo({ src, caption, state, action }: PhotoProps) {
   return (
     <figure className="photo" ref={figure}>
       <div className="photo-frame">
+        {/* A click (or Enter / Space) opens the viewer. */}
         <img ref={image} src={src} alt={t("Fatura enviada")} onLoad={placeScanner}
+          role="button" tabIndex={0} aria-label={t("Ver a foto da fatura em tamanho grande")} aria-haspopup="dialog"
           onPointerDown={onPointerDown}
           onPointerMove={(event) => { if (event.pointerType !== "touch" || event.buttons) placeLens(event); }}
           onPointerLeave={(event) => { if (event.pointerType !== "touch" && lens.current) lens.current.hidden = true; }}
           onPointerUp={(event) => { if (event.pointerType === "touch" && lens.current) lens.current.hidden = true; }}
-          onClick={() => { if (!magnifying) setViewer("real"); }} />
+          onClick={() => { if (!magnifying) setViewer("real"); }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            setViewer("real");
+          }} />
         <button className="loupe-button" type="button" aria-pressed={magnifying}
           title={magnifying ? t("Largar a lupa (L)") : t("Pegar na lupa (L)")}
           onClick={(event) => { event.stopPropagation(); setMagnifying((on) => !on); }}>
@@ -162,12 +193,13 @@ export function Photo({ src, caption, state, action }: PhotoProps) {
       <p className="photo-hint">{hint}</p>
       {createPortal(<div className="lens" ref={lens} hidden style={{ ["--lens" as string]: `${LENS_SIZE}px` }} />, document.body)}
       {viewer !== "off" && createPortal(
-        <div className={`viewer${viewer === "fit" ? " fit" : ""}`} role="dialog" aria-modal="true" aria-label={t("Foto da fatura em tamanho grande")}>
+        <div ref={dialog} className={`viewer${viewer === "fit" ? " fit" : ""}`} role="dialog" aria-modal="true" aria-label={t("Foto da fatura em tamanho grande")}
+          onKeyDown={trapFocus}>
           <div className="viewer-bar">
             <button type="button" onClick={() => setViewer(viewer === "fit" ? "real" : "fit")}>
               {viewer === "fit" ? t("tamanho real") : t("ajustar ao ecrã")}
             </button>
-            <button type="button" autoFocus onClick={() => setViewer("off")}>{t("fechar ✕")}</button>
+            <button type="button" data-close onClick={() => setViewer("off")}>{t("fechar ✕")}</button>
           </div>
           <img src={src} alt={t("Fatura em tamanho grande")} onClick={() => setViewer("off")} />
         </div>,

@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import * as api from "../lib/api";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES } from "../lib/format";
 import { t } from "../lib/i18n";
-import { makePhoto, makeThumb } from "../lib/image";
+import { openPhoto } from "../lib/image";
 import type { Reading } from "../lib/types";
 import { useArchive } from "./Archive";
 import { useServer } from "./Server";
@@ -36,7 +36,7 @@ const BatchContext = createContext<BatchValue | null>(null);
 
 export function BatchProvider({ children }: { children: ReactNode }) {
   const { items: withItems } = useSettings();
-  const { setReading } = useServer();
+  const { acquireReading } = useServer();
   const { keep } = useArchive();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [running, setRunning] = useState(false);
@@ -44,10 +44,11 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   jobsRef.current = jobs;
   // Workers reading now; photos added mid-batch top them up to AT_ONCE.
   const active = useRef(0);
+  const release = useRef<(() => void) | null>(null);
   const stop = useRef(false);
   // The loop outlives renders: it reads the current settings through this.
-  const latest = useRef({ withItems, keep, setReading });
-  latest.current = { withItems, keep, setReading };
+  const latest = useRef({ withItems, keep, acquireReading });
+  latest.current = { withItems, keep, acquireReading };
 
   const update = useCallback((key: string, change: Partial<Job>) => {
     jobsRef.current = jobsRef.current.map((job) => (job.key === key ? { ...job, ...change } : job));
@@ -65,20 +66,22 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   // never take the same one.
   const worker = useCallback(async () => {
     active.current += 1;
-    if (active.current === 1) { setRunning(true); latest.current.setReading(true); }
+    if (active.current === 1) { setRunning(true); release.current = latest.current.acquireReading(); }
     try {
       for (;;) {
         const job = jobsRef.current.find((candidate) => candidate.state === "waiting");
         if (!job || stop.current) return;
         update(job.key, { state: "reading", error: undefined });
         const started = performance.now();
+        // Decoded once: the upload, the thumbnail and the kept photo come from it.
+        const opened = await openPhoto(job.file);
         try {
-          const result = await api.extract(job.file, latest.current.withItems);
+          const result = await api.extract(opened?.upload ?? job.file, latest.current.withItems);
           const reading: Reading = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, when: new Date().toISOString(),
-            name: job.file.name, thumb: await makeThumb(job.file, result.rotation), ...result,
+            name: job.file.name, thumb: opened ? await opened.thumb(result.rotation) : "", ...result,
           };
-          const saved = await latest.current.keep(reading, (await makePhoto(job.file, result.rotation)) || undefined, true);
+          const saved = await latest.current.keep(reading, opened?.photo(result.rotation), true);
           if (!saved) {
             // Read, but not in the history: an error, so it can be tried again.
             update(job.key, { state: "error", error: t("lida, mas não ficou no histórico") });
@@ -89,11 +92,13 @@ export function BatchProvider({ children }: { children: ReactNode }) {
           update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
           // The model or the app is down: pause instead of failing every photo left.
           if (!(error instanceof api.ApiFailure) || error.status >= 500) stop.current = true;
+        } finally {
+          opened?.close();
         }
       }
     } finally {
       active.current -= 1;
-      if (active.current === 0) { setRunning(false); latest.current.setReading(false); }
+      if (active.current === 0) { setRunning(false); release.current?.(); release.current = null; }
     }
   }, [update]);
 

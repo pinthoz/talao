@@ -202,6 +202,12 @@ const EN: Record<string, string> = {
   "O computador está a trocar de modelo. Tenta daqui a um minuto.": "The computer is switching models. Try again in a minute.",
   "Não consegui abrir esta imagem. Usa JPEG, PNG ou WebP.": "I couldn't open this image. Use JPEG, PNG or WebP.",
   "A imagem é demasiado grande.": "The image is too large.",
+  "O modelo está ocupado; tenta daqui a pouco.": "The model is busy; try again shortly.",
+  "O modelo demorou demasiado a responder.": "The model took too long to answer.",
+  "Esta foto é grande demais e o browser não a consegue reduzir (HEIC). Converte-a para JPG.": "This photo is too large and the browser cannot shrink it (HEIC). Convert it to JPG.",
+  // what a screen reader hears while reading, and the photo as a button
+  "A ler a fatura…": "Reading the invoice…", "Lida em {s}.": "Read in {s}.",
+  "Ver a foto da fatura em tamanho grande": "View the invoice photo at full size",
   "O computador recusou a chave da API (TALAO_API_KEY diferente nos dois lados).": "The computer refused the API key (TALAO_API_KEY differs on the two sides).",
   "O computador do modelo respondeu com um erro.": "The model's computer answered with an error.",
   "O modelo troca-se no computador que o corre (na app local, porta 8790).": "The model is switched on the computer that runs it (in the local app, port 8790).",

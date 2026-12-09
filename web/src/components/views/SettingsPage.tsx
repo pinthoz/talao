@@ -79,15 +79,23 @@ export function SettingsPage() {
           <a className="ticket" href={api.exportUrl("items")}><TicketFace icon="lines" kicker="csv">{t("artigos")}</TicketFace></a>
           <button type="button" className="ticket quiet danger" disabled={!storage?.readings} onClick={async () => {
             if (!storage || !window.confirm(t("Apagar as {n} faturas do histórico, com as fotos? Não dá para desfazer.", { n: storage.readings }))) return;
-            await clear();
-            toast(t("Histórico apagado"));
+            try {
+              await clear();
+              toast(t("Histórico apagado"));
+            } catch (error) {
+              toast(error instanceof Error ? error.message : t("Não consegui apagar."), "error");
+            }
           }}><TicketIcon name="clear" />{t("apagar o histórico")}</button>
           {repeated > 0 && (
             <button type="button" className="ticket quiet" onClick={async () => {
               if (!window.confirm(t("Apagar as {n} leituras repetidas, com as fotos? A fatura original fica.", { n: repeated }))) return;
-              await api.deleteDuplicates();
-              await refresh();
-              toast(t("Repetidas apagadas"));
+              try {
+                await api.deleteDuplicates();
+                await refresh();
+                toast(t("Repetidas apagadas"));
+              } catch (error) {
+                toast(error instanceof Error ? error.message : t("Não consegui apagar."), "error");
+              }
             }}><TicketIcon name="close" />{t("apagar repetidas")}</button>
           )}
         </div>
