@@ -56,6 +56,8 @@ export interface Reading extends ReadResult {
   edited?: boolean;
   /** Set by the server: the upright photo is kept (GET /api/readings/{id}/photo). */
   has_photo?: boolean;
+  /** Set by the server in lists, whose rows leave `thumb` empty: GET /api/readings/{id}/thumb. */
+  has_thumb?: boolean;
   /** Set by the server when this invoice was already in the history: the lists leave it out. */
   duplicate?: boolean;
   updated_at?: string;

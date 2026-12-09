@@ -29,6 +29,7 @@ export function ReadingPage() {
   useEffect(() => {
     let live = true;
     setReading(null);
+    setError("");
     setPrinted(false);
     api.getReading(id)
       .then((found) => { if (live) setReading(found); })
@@ -44,14 +45,14 @@ export function ReadingPage() {
   }
   if (!reading) return <main className="page"><p className="muted">{t("a abrir…")}</p></main>;
 
-  const src = reading.has_photo ? api.photoUrl(reading.id) : reading.thumb;
+  const src = reading.has_photo ? api.photoUrl(reading.id) : api.thumbSrc(reading);
   return (
     <main className="desk">
       <section className="stage">
         {src ? <Photo src={src} state="done" caption={<><span>{reading.name}</span><span>{t("lida a {day}", { day: dayLabel(reading.when.slice(0, 10)) })}</span></>} />
           : <div className="no-photo"><p>{t("Sem foto guardada.")}</p><small>{t("As faturas lidas antes do histórico guardavam só os dados.")}</small></div>}
       </section>
-      <aside className="out" aria-live="polite">
+      <aside className="out">
         <p className="status"><Link to="/historico">{t("← histórico")}</Link> · {t("lida com")} <b>{reading.model?.name ?? "?"}</b>{reading.seconds?.total ? t(" em {s}", { s: seconds(reading.seconds.total) }) : ""}</p>
         <Printer />
         <div className="feed">

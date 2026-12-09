@@ -25,33 +25,20 @@ export const switchModel = (id: string) =>
     body: JSON.stringify({ id }),
   });
 
-/** Vercel takes request bodies up to 4.5 MB: larger photos are re-encoded as JPEG,
- *  at most 2560 px on the long side (the model reads them as well). */
-const UPLOAD_LIMIT = 4 * 1024 * 1024;
+/** Vercel takes request bodies up to 4.5 MB. Larger photos are re-encoded as JPEG,
+ *  at most 2560 px on the long side, before they get here (lib/image.ts); one still
+ *  larger is one the browser could not open (HEIC outside Safari), and would only
+ *  come back as "Erro 413". */
+const BODY_LIMIT = 4.5 * 1000 * 1000;
 
-async function shrink(file: File): Promise<Blob> {
-  if (file.size <= UPLOAD_LIMIT) return file;
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 2560 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    for (const quality of [0.9, 0.8, 0.7]) {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-      if (blob && blob.size <= UPLOAD_LIMIT) return blob;
-    }
-  } catch { /* the browser cannot open it (HEIC outside Safari): send it as it is */ }
-  return file;
-}
-
-export const extract = async (file: File, items: boolean) => {
-  const image = await shrink(file);
+/** Read a photo: the file, or the smaller JPEG lib/image.ts made of a large one. */
+export const extract = async (image: Blob, items: boolean) => {
+  if (image.size > BODY_LIMIT) {
+    throw new ApiFailure(t("Esta foto é grande demais e o browser não a consegue reduzir (HEIC). Converte-a para JPG."));
+  }
   return call<ReadResult>(`/api/extract?items=${items ? 1 : 0}`, {
     method: "POST",
-    headers: { "Content-Type": image.type || file.type },
+    headers: { "Content-Type": image.type || "image/jpeg" },
     body: image,
   });
 };
@@ -70,6 +57,13 @@ export const listReadings = (filters: HistoryFilters = {}, limit = 50, offset = 
 export const getReading = (id: string) => call<Reading>(`/api/readings/${encodeURIComponent(id)}`);
 
 export const photoUrl = (id: string) => `/api/readings/${encodeURIComponent(id)}/photo`;
+
+export const thumbUrl = (id: string) => `/api/readings/${encodeURIComponent(id)}/thumb`;
+
+/** A reading's thumbnail: the lists carry only has_thumb (the image is fetched, and
+ *  cached, by URL); a reading made on this page still has its own. */
+export const thumbSrc = (reading: Reading) =>
+  reading.thumb || (reading.has_thumb ? thumbUrl(reading.id) : undefined);
 
 /** Save (or update) a reading; photo is a JPEG data URL, sent once with a new reading. */
 export const saveReading = (reading: Reading, photo?: string) =>

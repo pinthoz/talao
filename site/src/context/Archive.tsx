@@ -2,26 +2,39 @@
 // (Postgres), so it is the same on any device. Views share it through here: the
 // reading page shows the latest, and the history and spending views change
 // whenever `version` does.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import type { Reading } from "../lib/types";
 import { t } from "../lib/i18n";
 import { useToast } from "./Toasts";
 
 const RECENT = 12;
+/** `version` changes at most this often: a batch saves a photo every second or two. */
+const SETTLE_MS = 1500;
 
 interface ArchiveValue {
   /** The latest readings (for the reading page). */
   recent: Reading[];
   total: number;
-  /** Bumped after every change, so views can fetch again. */
+  /** Bumped after changes (at most every 1.5 s), so views can fetch again. */
   version: number;
-  /** Save a new reading (with its photo) or an edit (without). */
-  keep: (reading: Reading, photo?: string, quiet?: boolean) => Promise<Reading | null>;
+  /** Save a new reading (with its photo, which may still be on its way) or an edit (without).
+   *  Saves of one reading go one after the other, and each sends its latest fields. */
+  keep: (reading: Reading, photo?: string | Promise<string>, quiet?: boolean) => Promise<Reading | null>;
   remove: (id: string) => Promise<boolean>;
   clear: () => Promise<void>;
   /** Fetch again after a change made outside this context (such as removing the repeated). */
   refresh: () => Promise<void>;
+}
+
+interface SaveQueue {
+  /** The last save queued (settled, never rejected). */
+  tail: Promise<unknown>;
+  /** The fields to send next: the latest given. */
+  latest: Reading;
+  /** A save that has not taken `latest` yet: later edits ride along with it. */
+  waiting: Promise<Reading | null> | null;
+  photo?: string | Promise<string>;
 }
 
 const ArchiveContext = createContext<ArchiveValue | null>(null);
@@ -42,22 +55,69 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { void reload(); }, [reload]);
 
+  // A change right after a quiet spell shows at once; the ones that follow it
+  // closely (a batch) are gathered into one, SETTLE_MS later.
+  const lastBump = useRef(0);
+  const bumpTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(bumpTimer.current), []);
   const changed = useCallback(async () => {
+    const wait = lastBump.current + SETTLE_MS - Date.now();
+    if (wait > 0) {
+      if (!bumpTimer.current) {
+        bumpTimer.current = window.setTimeout(() => {
+          bumpTimer.current = 0;
+          lastBump.current = Date.now();
+          setVersion((v) => v + 1);
+          void reload();
+        }, wait);
+      }
+      return;
+    }
+    lastBump.current = Date.now();
     setVersion((v) => v + 1);
     await reload();
   }, [reload]);
 
-  const keep = useCallback(async (reading: Reading, photo?: string, quiet = false) => {
+  const save = useCallback(async (reading: Reading, photo: string | undefined, quiet: boolean) => {
     try {
       const saved = await api.saveReading(reading, photo);
       await changed();
       if (saved.duplicate && !quiet) toast(t("Esta fatura já estava no histórico: não conta duas vezes."));
       return saved;
     } catch (error) {
-      toast(error instanceof Error ? t("Não guardei no histórico: {error}", { error: error.message }) : t("Não guardei no histórico."));
+      toast(error instanceof Error ? t("Não guardei no histórico: {error}", { error: error.message }) : t("Não guardei no histórico."), "error");
       return null;
     }
   }, [changed, toast]);
+
+  // One queue per reading: an edit made while the first save still waits for its
+  // photo goes with it (or after it), never before it, and is never overwritten.
+  const queues = useRef(new Map<string, SaveQueue>());
+  const keep = useCallback((reading: Reading, photo?: string | Promise<string>, quiet = false) => {
+    let queue = queues.current.get(reading.id);
+    if (!queue) {
+      queue = { tail: Promise.resolve(), latest: reading, waiting: null };
+      queues.current.set(reading.id, queue);
+    }
+    const q = queue;
+    q.latest = reading;
+    if (photo) q.photo = photo;
+    if (q.waiting) return q.waiting;
+    const job: Promise<Reading | null> = q.tail.then(async () => {
+      const pending = q.photo;
+      let image: string | undefined;
+      try { image = (await pending) || undefined; } catch { image = undefined; }
+      if (q.photo === pending) q.photo = undefined;
+      q.waiting = null;
+      return save(q.latest, image, quiet);
+    });
+    q.waiting = job;
+    const tail = job.catch(() => null);
+    q.tail = tail;
+    // Nothing queued after this one: forget the reading.
+    void tail.then(() => { if (q.tail === tail && queues.current.get(reading.id) === q) queues.current.delete(reading.id); });
+    return job;
+  }, [save]);
 
   const removeOne = useCallback(async (id: string) => {
     try {
@@ -65,7 +125,7 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
       await changed();
       return true;
     } catch (error) {
-      toast(error instanceof Error ? error.message : t("Não consegui apagar."));
+      toast(error instanceof Error ? error.message : t("Não consegui apagar."), "error");
       return false;
     }
   }, [changed, toast]);

@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { Link } from "@/lib/router";
 import { useBatch, type JobState } from "../../context/Batch";
 import { useServer } from "../../context/Server";
+import { thumbSrc } from "../../lib/api";
 import { downloadBatchCsv } from "../../lib/exports";
 import { euro, seconds } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -98,7 +99,7 @@ export function BatchPage() {
               const reading = job.reading;
               const row = (
                 <>
-                  {reading?.thumb ? <img src={reading.thumb} alt="" /> : <span className="thumb-blank" />}
+                  {reading && thumbSrc(reading) ? <img src={thumbSrc(reading)} alt="" /> : <span className="thumb-blank" />}
                   <span className={`job-state ${job.state}`}>{job.duplicate ? t("repetida") : t(STATE_LABEL[job.state])}{job.seconds ? ` · ${seconds(job.seconds)}` : ""}</span>
                   <span className="ledger-who">
                     <b>{reading?.fields.company || job.file.name}</b>

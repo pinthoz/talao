@@ -1,18 +1,25 @@
 // The model server: which model is served, switching it, and whether a reading
-// is in progress (no switching then). Polled every 6 s while the page is visible.
+// is in progress (no switching then). Polled every 6 s while the tab is visible,
+// every 30 s while the site or the model's computer cannot be reached; not at all
+// while the tab is hidden, and at once when it comes back.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import type { ModelInfo, ServerStatus } from "../lib/types";
 import { t } from "../lib/i18n";
 import { useToast } from "./Toasts";
 
+const POLL_MS = 6000;
+const POLL_AWAY_MS = 30000;
+
 interface ServerValue {
   status: ServerStatus | null;
   /** The app itself (FastAPI) does not answer: nothing works until it runs. */
   appDown: boolean;
   served: ModelInfo | undefined;
+  /** Some reading is in progress (the reading page's, the batch's...). */
   reading: boolean;
-  setReading: (on: boolean) => void;
+  /** Count one reading in progress until the returned release is called (once). */
+  acquireReading: () => () => void;
   refresh: () => Promise<void>;
   switchTo: (id: string) => Promise<void>;
 }
@@ -23,26 +30,63 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [appDown, setAppDown] = useState(false);
-  const [reading, setReading] = useState(false);
+  // Every reader holds a count, so one finishing does not clear another's.
+  const [readers, setReaders] = useState(0);
+  const reading = readers > 0;
   const readingRef = useRef(false);
   readingRef.current = reading;
+  const away = useRef(false);
+
+  const acquireReading = useCallback(() => {
+    let held = true;
+    setReaders((n) => n + 1);
+    return () => {
+      if (!held) return;
+      held = false;
+      setReaders((n) => Math.max(0, n - 1));
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await api.getStatus());
+      const next = await api.getStatus();
+      setStatus(next);
       setAppDown(false);
+      away.current = next.reachable === false;
     } catch {
       setStatus((s) => s && { ...s, server_running: false, served: null });
       setAppDown(true);
+      away.current = true;
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden && !readingRef.current) void refresh();
-    }, 6000);
-    return () => clearInterval(timer);
+    let timer = 0;
+    let busy = false;
+    let gone = false;
+    let last = 0;
+    const poll = async () => {
+      window.clearTimeout(timer);
+      if (gone || busy || document.hidden) return;
+      // Focus and visibilitychange come together: one call is enough.
+      if (!readingRef.current && Date.now() - last > 1000) {
+        busy = true;
+        last = Date.now();
+        await refresh();
+        busy = false;
+      }
+      if (!gone && !document.hidden) timer = window.setTimeout(poll, away.current ? POLL_AWAY_MS : POLL_MS);
+    };
+    const wake = () => { if (document.hidden) window.clearTimeout(timer); else void poll(); };
+    void poll();
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      gone = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
   }, [refresh]);
 
   const switchTo = useCallback(async (id: string) => {
@@ -56,7 +100,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       setStatus({ ...next, can_switch: status.can_switch });
       toast(t("{name} pronto", { name: model.name }));
     } catch (error) {
-      toast(error instanceof Error ? error.message : t("Não consegui trocar de modelo."));
+      toast(error instanceof Error ? error.message : t("Não consegui trocar de modelo."), "error");
     }
     await refresh();
   }, [status, refresh, toast]);
@@ -70,8 +114,8 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, [status, served]);
 
   const value = useMemo(
-    () => ({ status, appDown, served, reading, setReading, refresh, switchTo }),
-    [status, appDown, served, reading, refresh, switchTo],
+    () => ({ status, appDown, served, reading, acquireReading, refresh, switchTo }),
+    [status, appDown, served, reading, acquireReading, refresh, switchTo],
   );
   return <ServerContext.Provider value={value}>{children}</ServerContext.Provider>;
 }
