@@ -12,9 +12,30 @@ export function pool(): Pool {
   return globalPool.talaoPool;
 }
 
-export async function query<T extends Record<string, unknown> = Record<string, unknown>>(
+export type Query = <T extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<T[]>;
+
+export const query: Query = async <T extends Record<string, unknown> = Record<string, unknown>>(
   text: string, values: unknown[] = [],
-): Promise<T[]> {
+): Promise<T[]> => {
   const result = await pool().query(text, values);
   return result.rows as T[];
+};
+
+/** Runs `work` in one transaction on one connection: all of it is kept, or none. */
+export async function transaction<T>(work: (query: Query) => Promise<T>): Promise<T> {
+  const client = await pool().connect();
+  const run: Query = async <R extends Record<string, unknown> = Record<string, unknown>>(text: string, values: unknown[] = []) =>
+    (await client.query(text, values)).rows as R[];
+  let broken = false;
+  try {
+    await client.query("BEGIN");
+    const result = await work(run);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => { broken = true; });
+    throw error;
+  } finally {
+    client.release(broken); // a connection that could not roll back is closed, not reused
+  }
 }

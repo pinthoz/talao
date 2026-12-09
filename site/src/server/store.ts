@@ -7,7 +7,8 @@
 // the receipt's total, which discounts can lower), otherwise from the receipt.
 import { createHash } from "node:crypto";
 import type { Reading, ReadingsPage, Stats } from "@/lib/types";
-import { query } from "./db";
+import { query, transaction, type Query } from "./db";
+import { hiddenSql } from "./hidden";
 import { HttpError } from "./http";
 
 const FIELDS = ["company", "nif_seller", "nif_buyer", "invoice_number", "date", "total", "iva_amount", "address"] as const;
@@ -46,7 +47,22 @@ export function isoDate(value: unknown): string | null {
   return null;
 }
 
-const validDay = (value?: string) => (value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "");
+/** A filter day: YYYY-MM-DD and a real calendar date (2024-13-45 is ignored, not a server error). */
+const validDay = (value?: string) => (value && /^\d{4}-\d{2}-\d{2}$/.test(value) && isoDate(value) === value ? value : "");
+
+/** A whole number within [min, max]; `fallback` for NaN, Infinity and the like. */
+const clampInt = (value: number, min: number, max: number, fallback: number) =>
+  Number.isFinite(value) ? Math.min(max, Math.max(min, Math.trunc(value))) : fallback;
+
+/** Serialises one account's writes (batch reads save several at once). */
+async function lockAccount(run: Query, userId: string): Promise<void> {
+  await run("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+}
+
+/** Brings `hidden` up to date for the account (see hidden.ts); inside its transaction. */
+async function refreshHidden(run: Query, userId: string): Promise<void> {
+  await run(hiddenSql(true), [userId]);
+}
 
 // -- writing -------------------------------------------------------------------------
 type Incoming = Partial<Reading> & { photo_base64?: string; [key: string]: unknown };
@@ -74,26 +90,33 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
   reading.when = readAt;
   const f = reading.fields;
 
-  // An edit (no photo, no thumb) keeps the ones it had.
-  await query(
-    `INSERT INTO readings (user_id, id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
-                           total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key)
-     VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-     ON CONFLICT (user_id, id) DO UPDATE SET
-       read_at = EXCLUDED.read_at, updated_at = now(), name = EXCLUDED.name, model_id = EXCLUDED.model_id,
-       company = EXCLUDED.company, nif_seller = EXCLUDED.nif_seller, invoice_date = EXCLUDED.invoice_date,
-       total_value = EXCLUDED.total_value, iva_value = EXCLUDED.iva_value, category = EXCLUDED.category,
-       edited = EXCLUDED.edited, data = EXCLUDED.data,
-       thumb = CASE WHEN EXCLUDED.thumb = '' THEN readings.thumb ELSE EXCLUDED.thumb END,
-       photo = COALESCE(EXCLUDED.photo, readings.photo),
-       photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key`,
-    [userId, id, readAt, String(reading.name ?? ""), String(reading.model?.id ?? ""), f.company, f.nif_seller,
-     isoDate(f.date), amount(f.total), amount(f.iva_amount), reading.receipt_category || null, Boolean(reading.edited),
-     JSON.stringify(reading), thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
-  );
+  // One transaction, one account at a time: the duplicate flag is right even when a
+  // batch saves several readings of the same invoice at once.
+  const hidden = await transaction(async (run) => {
+    await lockAccount(run, userId);
+    // An edit (no photo, no thumb) keeps the ones it had.
+    await run(
+      `INSERT INTO readings (user_id, id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
+                             total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key)
+       VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       ON CONFLICT (user_id, id) DO UPDATE SET
+         read_at = EXCLUDED.read_at, updated_at = now(), name = EXCLUDED.name, model_id = EXCLUDED.model_id,
+         company = EXCLUDED.company, nif_seller = EXCLUDED.nif_seller, invoice_date = EXCLUDED.invoice_date,
+         total_value = EXCLUDED.total_value, iva_value = EXCLUDED.iva_value, category = EXCLUDED.category,
+         edited = EXCLUDED.edited, data = EXCLUDED.data,
+         thumb = CASE WHEN EXCLUDED.thumb = '' THEN readings.thumb ELSE EXCLUDED.thumb END,
+         photo = COALESCE(EXCLUDED.photo, readings.photo),
+         photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key`,
+      [userId, id, readAt, String(reading.name ?? ""), String(reading.model?.id ?? ""), f.company, f.nif_seller,
+       isoDate(f.date), amount(f.total), amount(f.iva_amount), reading.receipt_category || null, Boolean(reading.edited),
+       JSON.stringify(reading), thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
+    );
+    await refreshHidden(run, userId);
+    const [row] = await run<{ hidden: boolean }>("SELECT hidden FROM readings WHERE user_id = $1 AND id = $2", [userId, id]);
+    return Boolean(row?.hidden);
+  });
   const saved = (await get(userId, id))!;
-  const [kept] = await query("SELECT 1 FROM unique_ids WHERE user_id = $1 AND id = $2", [userId, id]);
-  if (!kept) saved.duplicate = true; // the same invoice was already in the history
+  if (hidden) saved.duplicate = true; // the same invoice was already in the history
   return saved;
 }
 
@@ -111,20 +134,27 @@ function docKey(f: Reading["fields"]): string | null {
 
 /** Readings the lists leave out because that invoice is already in the history. */
 export async function duplicates(userId: string): Promise<number> {
-  const [row] = await query<{ n: string }>(
-    `SELECT (SELECT COUNT(*) FROM readings WHERE user_id = $1) - (SELECT COUNT(*) FROM unique_ids WHERE user_id = $1) AS n`, [userId]);
+  const [row] = await query<{ n: string }>("SELECT COUNT(*) AS n FROM readings WHERE user_id = $1 AND hidden", [userId]);
   return Number(row.n);
 }
 
 export async function removeDuplicates(userId: string): Promise<number> {
-  const rows = await query(
-    "DELETE FROM readings WHERE user_id = $1 AND id NOT IN (SELECT id FROM unique_ids WHERE user_id = $1) RETURNING id", [userId]);
-  return rows.length;
+  return transaction(async (run) => {
+    await lockAccount(run, userId);
+    const rows = await run("DELETE FROM readings WHERE user_id = $1 AND hidden RETURNING id", [userId]);
+    await refreshHidden(run, userId);
+    return rows.length;
+  });
 }
 
+/** Removing the reading a list showed can bring back one it was hiding. */
 export async function remove(userId: string, id: string): Promise<boolean> {
-  const rows = await query("DELETE FROM readings WHERE user_id = $1 AND id = $2 RETURNING id", [userId, id]);
-  return rows.length > 0;
+  return transaction(async (run) => {
+    await lockAccount(run, userId);
+    const rows = await run("DELETE FROM readings WHERE user_id = $1 AND id = $2 RETURNING id", [userId, id]);
+    if (rows.length) await refreshHidden(run, userId);
+    return rows.length > 0;
+  });
 }
 
 export async function removeAll(userId: string): Promise<number> {
@@ -152,7 +182,7 @@ export async function photo(userId: string, id: string): Promise<Buffer | null> 
 }
 
 function where(userId: string, filters: Filters): [string, unknown[]] {
-  const clauses = ["user_id = $1", "id IN (SELECT id FROM unique_ids WHERE user_id = $1)"];
+  const clauses = ["user_id = $1", "NOT hidden"];
   const values: unknown[] = [userId];
   const add = (clause: (n: string) => string, value: unknown) => { values.push(value); clauses.push(clause(`$${values.length}`)); };
   const q = (filters.q ?? "").trim();
@@ -170,10 +200,11 @@ export async function search(userId: string, filters: Filters, sort = "date", or
   const column = SORTS[sort] ?? SORTS.date;
   const [summary] = await query<{ total: string; sum: number | null }>(
     `SELECT COUNT(*) AS total, SUM(total_value) AS sum FROM readings${clause}`, values);
-  const size = Math.max(1, Math.min(Math.trunc(limit) || 50, 500));
+  const size = clampInt(limit, 1, 500, 50);
+  const skip = clampInt(offset, 0, 2_000_000_000, 0);
   const rows = await query<Row>(
-    `SELECT ${COLUMNS} FROM readings${clause} ORDER BY ${column} ${direction} NULLS LAST, read_at DESC
-     LIMIT ${size} OFFSET ${Math.max(0, Math.trunc(offset) || 0)}`, values);
+    `SELECT ${COLUMNS} FROM readings${clause} ORDER BY ${column} ${direction} NULLS LAST, read_at DESC, id
+     LIMIT ${size} OFFSET ${skip}`, values);
   return { total: Number(summary.total), sum: Math.round((summary.sum ?? 0) * 100) / 100, readings: rows.map(toReading) };
 }
 
@@ -190,7 +221,7 @@ export async function storage(userId: string): Promise<{ path: string; bytes: nu
   const [row] = await query<{ readings: string; bytes: string | null }>(
     `SELECT COUNT(*) AS readings,
             SUM(COALESCE(octet_length(photo), 0) + octet_length(thumb) + octet_length(data::text)) AS bytes
-       FROM readings WHERE user_id = $1 AND id IN (SELECT id FROM unique_ids WHERE user_id = $1)`, [userId]);
+       FROM readings WHERE user_id = $1 AND NOT hidden`, [userId]);
   return { path: "", bytes: Number(row.bytes ?? 0), readings: Number(row.readings) };
 }
 
