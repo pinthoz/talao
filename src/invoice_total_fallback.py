@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Iterable
 
 from PIL import Image
 
+from invoice_amounts import format_amount, parse_amount
 
-_CURRENCY_WORDS = re.compile(r"(?i)\b(?:eur|euro|euros)\b|€")
-_ALLOWED_AMOUNT = re.compile(r"^[0-9][0-9.,'\s]*$")
+
+_MAX_TOTAL = Decimal("999999999.99")
 
 
 @dataclass(frozen=True)
@@ -24,62 +24,18 @@ class TotalCandidate:
 
 
 def normalize_total(value: object) -> str | None:
-    """Return a Portuguese-style monetary value, or None when it is unsafe.
+    """Return the total as ``1234,56``, or None when it is unsafe.
 
     A single separator followed by three digits is deliberately rejected as
     ambiguous (for example ``75.000``). This causes a focused second pass
     instead of silently interpreting a possible OCR error as a valid total.
+    Credit notes keep their sign (``-12,30``); zero is not a total.
     """
 
-    text = _CURRENCY_WORDS.sub("", str(value or "")).strip()
-    if not text or not _ALLOWED_AMOUNT.fullmatch(text):
+    amount = parse_amount(value, three_decimals="reject")
+    if amount is None or amount == 0 or abs(amount) > _MAX_TOTAL:
         return None
-    compact = re.sub(r"[\s']", "", text)
-    if not compact or not any(character.isdigit() for character in compact):
-        return None
-
-    comma_count = compact.count(",")
-    dot_count = compact.count(".")
-    decimal_separator: str | None = None
-
-    if comma_count and dot_count:
-        decimal_separator = "," if compact.rfind(",") > compact.rfind(".") else "."
-    elif comma_count == 1:
-        decimals = len(compact.rsplit(",", 1)[1])
-        if decimals in (1, 2):
-            decimal_separator = ","
-        elif decimals == 3:
-            return None
-    elif comma_count > 1:
-        return None
-    elif dot_count == 1:
-        decimals = len(compact.rsplit(".", 1)[1])
-        if decimals in (1, 2):
-            decimal_separator = "."
-        elif decimals == 3:
-            return None
-    elif dot_count > 1:
-        return None
-
-    if decimal_separator:
-        integer_part, fraction = compact.rsplit(decimal_separator, 1)
-        integer_part = integer_part.replace(",", "").replace(".", "")
-        if not integer_part or not fraction.isdigit() or len(fraction) not in (1, 2):
-            return None
-        canonical = f"{integer_part}.{fraction.ljust(2, '0')}"
-    else:
-        canonical = compact.replace(",", "").replace(".", "")
-
-    try:
-        amount = Decimal(canonical)
-    except InvalidOperation:
-        return None
-    if not amount.is_finite() or amount <= 0 or amount > Decimal("999999999.99"):
-        return None
-
-    integer, _, fraction = format(amount, "f").partition(".")
-    integer = str(int(integer))
-    return f"{integer},{fraction[:2].ljust(2, '0')}" if fraction else integer
+    return format_amount(amount)
 
 
 def total_invalid_reason(value: object) -> str | None:

@@ -1144,7 +1144,7 @@ def predict_invoice_image(
             prediction["total"] = selected
 
     original_iva = prediction["iva_amount"]
-    normalized_iva = normalize_iva_component(original_iva)
+    normalized_iva = normalize_iva_component(original_iva, allow_negative=True)
     single_pass_components = (
         parse_iva_components(raw, require_rows=True) if iva_single_pass else ()
     )

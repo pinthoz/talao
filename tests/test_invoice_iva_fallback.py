@@ -99,11 +99,69 @@ class IvaFallbackTests(unittest.TestCase):
             (),
         )
 
-    def test_rejects_row_with_inconsistent_arithmetic(self) -> None:
+    def test_printed_iva_wins_over_base_times_rate(self) -> None:
+        # base x rate is only a stand-in for a missing VAT: a printed amount
+        # that disagrees may be the right one (the base may be misread).
         rows = parse_iva_rows_value(
             [{"rate": "23,00", "base": "47,97", "iva": "4,79"}]
         )
-        self.assertEqual(tuple(row.iva for row in rows), ("11,03",))
+        self.assertEqual(tuple(row.iva for row in rows), ("4,79",))
+
+    def test_gross_value_read_as_base_keeps_the_printed_iva(self) -> None:
+        # 12,30 is the value with VAT: 2,30 = 12,30 x 23 / 123, not 12,30 x 23%.
+        rows = parse_iva_rows_value([{"rate": "23", "base": "12,30", "iva": "2,30"}])
+        self.assertEqual(tuple(row.iva for row in rows), ("2,30",))
+        self.assertEqual(
+            parse_iva_components('{"iva_rows":[{"rate":"23","base":"12,30","iva":"2,30"}]}', require_rows=True),
+            ("2,30",),
+        )
+
+    def test_base_times_rate_only_when_iva_is_missing_or_impossible(self) -> None:
+        rows = parse_iva_rows_value([
+            {"rate": "23,00", "base": "10,00", "iva": ""},      # missing
+            {"rate": "13,00", "base": "10,00", "iva": "11,30"},  # the gross in the VAT column
+            {"rate": "6,00", "base": "10,00", "iva": "0"},       # zero for a taxed row
+        ])
+        self.assertEqual(tuple(row.iva for row in rows), ("2,30", "1,30", "0,60"))
+
+    def test_exempt_and_regional_rates_are_accepted(self) -> None:
+        exempt = parse_iva_rows_value([
+            {"rate": "0%", "base": "5,00", "iva": ""},
+            {"rate": "23%", "base": "10,00", "iva": "2,30"},
+        ])
+        self.assertEqual(tuple((row.rate, row.iva) for row in exempt), (("0,00", "0,00"), ("23,00", "2,30")))
+        self.assertEqual(sum_iva_components(row.iva for row in exempt), "2,30")
+        madeira = parse_iva_rows_value([
+            {"rate": "4", "base": "10,00", "iva": "0,40"},
+            {"rate": "12", "base": "10,00", "iva": "1,20"},
+            {"rate": "22", "base": "10,00", "iva": "2,20"},
+        ])
+        self.assertEqual(len(madeira), 3)
+        azores = parse_iva_rows_value([
+            {"rate": "9", "base": "10,00", "iva": "0,90"},
+            {"rate": "16", "base": "10,00", "iva": "1,60"},
+        ])
+        self.assertEqual(tuple(row.iva for row in azores), ("0,90", "1,60"))
+        # Four rows: three rates and the exempt one.
+        four = parse_iva_rows_value([
+            {"rate": "0", "base": "1,00", "iva": ""},
+            {"rate": "6", "base": "10,00", "iva": "0,60"},
+            {"rate": "13", "base": "10,00", "iva": "1,30"},
+            {"rate": "23", "base": "10,00", "iva": "2,30"},
+        ])
+        self.assertEqual(len(four), 4)
+
+    def test_only_exempt_rows_are_no_vat_total(self) -> None:
+        components = parse_iva_components('{"iva_rows":[{"rate":"0","base":"5,00","iva":"0,00"}]}', require_rows=True)
+        self.assertEqual(components, ("0,00",))
+        self.assertIsNone(sum_iva_components(components))
+
+    def test_components_accept_thousands_but_not_signs_or_three_decimals(self) -> None:
+        self.assertEqual(normalize_iva_component("1.234,56"), Decimal("1234.56"))
+        self.assertEqual(normalize_iva_component("1,234.56"), Decimal("1234.56"))
+        self.assertIsNone(normalize_iva_component("-2,30"))
+        self.assertEqual(normalize_iva_component("-2,30", allow_negative=True), Decimal("-2.30"))
+        self.assertIsNone(normalize_iva_component("8,235"))
 
     def test_fast_mode_requires_structured_rows(self) -> None:
         self.assertEqual(

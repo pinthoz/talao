@@ -18,8 +18,10 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Iterable, Mapping
+
+from invoice_amounts import format_amount, parse_amount  # noqa: F401 (re-exported)
 
 CATEGORIES = (
     "alimentação",
@@ -99,22 +101,6 @@ def _json_object(text: str) -> Any:
         return json.loads(cleaned[start : end + 1])
     except json.JSONDecodeError:
         return None
-
-
-def parse_amount(value: Any) -> Decimal | None:
-    text = re.sub(r"[^\d,.-]", "", str(value or ""))
-    if not re.search(r"\d", text):
-        return None
-    if "," in text:
-        text = text.replace(".", "").replace(",", ".")
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
-
-
-def format_amount(value: Decimal | None) -> str:
-    return "" if value is None else f"{value.quantize(Decimal('0.01'))}".replace(".", ",")
 
 
 _LEADING_TAX_CODE = re.compile(r"^\(\s*[A-Z0-9]{1,2}\s*\)\s*", re.I)

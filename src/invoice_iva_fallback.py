@@ -6,10 +6,12 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Iterable
 
 from PIL import Image
+
+from invoice_amounts import parse_amount
 
 
 IVA_SYSTEM_PROMPT = (
@@ -31,14 +33,21 @@ IVA_USER_PROMPT = (
     "taxa nem a base estiverem visíveis, devolve {\"iva_rows\":[]}."
 )
 
-_AMOUNT = re.compile(r"^[0-9]+(?:[.,][0-9]{1,2})?$")
-_IVA_TOLERANCE = Decimal("0.03")
-PORTUGAL_MAINLAND_IVA_RATES = {
-    Decimal("6.00"),
-    Decimal("13.00"),
-    Decimal("23.00"),
-}
-MAX_IVA_ROWS = 3
+_MAX_COMPONENT = Decimal("9999999.99")
+# VAT rates in force: the mainland (6, 13, 23), Madeira (4, 12, 22) and the
+# Azores (4, 9, 16), and 0 for exempt lines (isento, art. 9.º CIVA), which some
+# receipts print as a row of their own.
+PORTUGAL_MAINLAND_IVA_RATES = {Decimal("6.00"), Decimal("13.00"), Decimal("23.00")}
+PORTUGAL_MADEIRA_IVA_RATES = {Decimal("4.00"), Decimal("12.00"), Decimal("22.00")}
+PORTUGAL_AZORES_IVA_RATES = {Decimal("4.00"), Decimal("9.00"), Decimal("16.00")}
+EXEMPT_IVA_RATE = Decimal("0.00")
+PORTUGAL_IVA_RATES = (
+    PORTUGAL_MAINLAND_IVA_RATES | PORTUGAL_MADEIRA_IVA_RATES | PORTUGAL_AZORES_IVA_RATES | {EXEMPT_IVA_RATE}
+)
+# Three rates, plus a row for exempt lines.
+MAX_IVA_ROWS = 4
+# Amounts without rates (the older iva_components answer): exempt rows carry none.
+MAX_IVA_COMPONENTS = 3
 _PARTIAL_RATE_BASE = re.compile(
     r'"rate"\s*:\s*"([^"]*)"\s*,\s*"base"\s*:\s*"([^"]*)"',
     flags=re.I,
@@ -73,15 +82,15 @@ def iva_prompt_messages() -> list[dict[str, object]]:
     ]
 
 
-def normalize_iva_component(value: object) -> Decimal | None:
-    text = str(value or "").strip().replace(" ", "")
-    if not _AMOUNT.fullmatch(text):
-        return None
-    try:
-        amount = Decimal(text.replace(",", "."))
-    except InvalidOperation:
-        return None
-    if not amount.is_finite() or amount < 0 or amount > Decimal("9999999.99"):
+def normalize_iva_component(value: object, *, allow_negative: bool = False) -> Decimal | None:
+    """A VAT amount, base or rate as Decimal with two places; None when it is not one.
+
+    Three decimals (``8,235``) are ambiguous and rejected; negatives only with
+    ``allow_negative`` (a credit note's VAT, never a row of the table).
+    """
+
+    amount = parse_amount(str(value or "").strip(), three_decimals="reject")
+    if amount is None or abs(amount) > _MAX_COMPONENT or (amount < 0 and not allow_negative):
         return None
     return amount.quantize(Decimal("0.01"))
 
@@ -130,7 +139,7 @@ def parse_iva_components(text: str, *, require_rows: bool = False) -> tuple[str,
     if require_rows:
         return ()
     components = value.get("iva_components", [])
-    if not isinstance(components, list) or len(components) > MAX_IVA_ROWS:
+    if not isinstance(components, list) or len(components) > MAX_IVA_COMPONENTS:
         return ()
     normalized: list[str] = []
     for component in components:
@@ -140,6 +149,26 @@ def parse_iva_components(text: str, *, require_rows: bool = False) -> tuple[str,
         if amount > 0:
             normalized.append(format_iva_amount(amount))
     return tuple(normalized)
+
+
+def row_iva_amount(rate: Decimal, base: Decimal, printed: Decimal | None) -> Decimal:
+    """The VAT of one row: the printed amount, unless it cannot be one.
+
+    base x rate is computed only when the printed VAT is missing, or when it is
+    no VAT amount at all: as large as the base (the gross value, or the base
+    itself, in the VAT column). A printed VAT that equals base x rate / (100 +
+    rate) means the model read the gross value as the base: the printed VAT is
+    right and base x rate would overstate it.
+    """
+
+    expected = (base * rate / Decimal("100")).quantize(Decimal("0.01"))
+    if rate == EXEMPT_IVA_RATE:
+        return Decimal("0.00")
+    if printed is None or printed <= 0:
+        return expected
+    if base > 0 and printed >= base:
+        return expected
+    return printed
 
 
 def parse_iva_rows_value(
@@ -164,12 +193,10 @@ def parse_iva_rows_value(
         if require_rate_base and (rate is None or base is None):
             return ()
         if rate is not None and base is not None:
-            if rate not in PORTUGAL_MAINLAND_IVA_RATES or rate in observed_rates:
+            if rate not in PORTUGAL_IVA_RATES or rate in observed_rates:
                 return ()
             observed_rates.add(rate)
-            expected = (base * rate / Decimal("100")).quantize(Decimal("0.01"))
-            if iva is None or iva <= 0 or abs(expected - iva) > _IVA_TOLERANCE:
-                iva = expected
+            iva = row_iva_amount(rate, base, iva)
         elif iva is None or iva <= 0:
             return ()
         rows.append(

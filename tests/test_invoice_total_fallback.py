@@ -26,14 +26,19 @@ class NormalizeTotalTests(unittest.TestCase):
             "1.234,56": "1234,56",
             "1,234.56": "1234,56",
             "001,5": "1,50",
-            "20": "20",
+            "20": "20,00",
+            "15": "15,00",
+            "1.234": None,
+            "12,30-": "-12,30",
+            "-1,35": "-1,35",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
                 self.assertEqual(normalize_total(raw), expected)
 
-    def test_rejects_empty_invalid_ambiguous_and_nonpositive_values(self) -> None:
-        for raw in ("", "total", "75.000", "1,23,45", "0", "-1,35"):
+    def test_rejects_empty_invalid_ambiguous_and_zero_values(self) -> None:
+        # Credit notes keep their sign; zero is not a total.
+        for raw in ("", "total", "75.000", "1,23,45", "0", "0,00"):
             with self.subTest(raw=raw):
                 self.assertIsNone(normalize_total(raw))
 

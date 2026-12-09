@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping
 
 from PIL import Image, ImageOps
 
+from invoice_amounts import parse_amount
 from invoice_nif_fallback import normalize_nif
 
 
@@ -50,18 +50,6 @@ def apply_rotation(image: Image.Image, rotation_ccw: int) -> Image.Image:
     return image.transpose(_TRANSPOSE[rotation_ccw])
 
 
-def _amount(value: Any) -> Decimal | None:
-    text = re.sub(r"[^\d,.-]", "", str(value or ""))
-    if not text:
-        return None
-    if "," in text:
-        text = text.replace(".", "").replace(",", ".")
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
-
-
 def _valid_date(value: Any) -> bool:
     text = str(value or "").strip()
     for pattern, order in ((r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", (0, 1, 2)),
@@ -81,8 +69,8 @@ def plausibility_score(prediction: Mapping[str, Any]) -> int:
     """Score how readable a prediction looks; upside-down photos score low."""
 
     score = 0
-    total = _amount(prediction.get("total"))
-    iva = _amount(prediction.get("iva_amount"))
+    total = parse_amount(prediction.get("total"))
+    iva = parse_amount(prediction.get("iva_amount"))
     if total is not None and total > 0:
         score += 2
     if iva is not None and iva >= 0 and (total is None or iva < total):
