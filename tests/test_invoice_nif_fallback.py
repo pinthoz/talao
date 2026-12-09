@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from invoice_nif_fallback import (  # noqa: E402
     NifCandidate,
     consumer_final_agreement,
+    is_consumer_final_buyer,
     is_consumer_final_evidence,
     nif_crops,
     nif_fallback_reasons,
@@ -33,6 +34,33 @@ class NifValidationTests(unittest.TestCase):
         for value in ("", "123", "515687317", "PT 000000001", "000000000"):
             with self.subTest(value=value):
                 self.assertIsNone(normalize_nif(value))
+
+    def test_first_digits_follow_the_tax_authority(self) -> None:
+        def with_check_digit(eight: str) -> str:
+            total = sum(int(digit) * weight for digit, weight in zip(eight, range(9, 1, -1)))
+            check = 11 - total % 11
+            return eight + str(0 if check >= 10 else check)
+
+        for prefix in ("1", "2", "3", "5", "6", "8", "45", "70", "71", "72", "74", "75", "77", "78", "79",
+                       "90", "91", "98", "99"):
+            number = with_check_digit((prefix + "1234567")[:8])
+            with self.subTest(valid=number):
+                self.assertEqual(normalize_nif(number), number)
+        for prefix in ("0", "4", "7", "40", "73", "76", "92", "97"):
+            number = with_check_digit((prefix + "3123456")[:8])
+            with self.subTest(invalid=number):
+                self.assertIsNone(normalize_nif(number))
+        self.assertIsNone(normalize_nif("012345679"))  # checksum-valid, no such first digit
+
+    def test_generic_consumer_number_is_no_nif(self) -> None:
+        self.assertIsNone(normalize_nif("999999990"))
+        for value in ("999999990", "999 999 990", "Consumidor Final", "cons. final", "NIF: CONSUMIDOR FINAL"):
+            with self.subTest(value=value):
+                self.assertTrue(is_consumer_final_buyer(value))
+                self.assertEqual(nif_fallback_reasons("515687316", value), [])
+        self.assertFalse(is_consumer_final_buyer("Consumidor final 502790024"))
+        self.assertFalse(is_consumer_final_buyer(""))
+        self.assertFalse(is_consumer_final_buyer("502790024"))
 
     def test_detects_dual_missing_invalid_and_duplicate_cases(self) -> None:
         self.assertEqual(nif_fallback_reasons("515687316", ""), [])

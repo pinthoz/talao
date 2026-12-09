@@ -42,6 +42,7 @@ from invoice_iva_fallback import (
 from invoice_nif_fallback import (
     NifCandidate,
     consumer_final_agreement,
+    is_consumer_final_buyer,
     nif_crops,
     nif_prompt_messages,
     normalize_nif,
@@ -1206,6 +1207,12 @@ def predict_invoice_image(
         if selected_iva is not None:
             prediction["iva_amount"] = selected_iva
 
+    # "Consumidor Final" or 999999990 in the buyer field names no buyer: clear
+    # it before deciding on re-reads, which would otherwise chase a tax ID
+    # that is not printed.
+    buyer_placeholder = ""
+    if not international_fallbacks_suppressed and is_consumer_final_buyer(prediction["nif_buyer"]):
+        buyer_placeholder, prediction["nif_buyer"] = prediction["nif_buyer"], ""
     initial_nifs = {
         "seller": prediction["nif_seller"],
         "buyer": prediction["nif_buyer"],
@@ -1294,6 +1301,8 @@ def predict_invoice_image(
         "applied": False,
         "changes": {},
     }
+    if buyer_placeholder:
+        nif_audit["buyer_placeholder_cleared"] = buyer_placeholder
     if nif_fallback and nif_reasons:
         possible_role_swap = "possible_role_swap" in nif_reasons
         if possible_role_swap:
@@ -1408,6 +1417,8 @@ def predict_invoice_image(
             "applied": bool(changes),
             "changes": changes,
         }
+        if buyer_placeholder:
+            nif_audit["buyer_placeholder_cleared"] = buyer_placeholder
 
     original_invoice_number = prediction["invoice_number"]
     invoice_reason = invoice_number_invalid_reason(original_invoice_number)

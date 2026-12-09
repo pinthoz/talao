@@ -56,15 +56,50 @@ class NifCandidate:
     evidence: str
 
 
-def normalize_nif(value: object) -> str | None:
-    digits = re.sub(r"\D", "", str(value or ""))
-    if len(digits) != 9 or len(set(digits)) == 1:
-        return None
+# The first digits the tax authority (AT) assigns, which a misread number
+# often lacks (a checksum alone passes one random string in eleven):
+#   1, 2, 3          individuals (3 since the 2s ran out)
+#   45               non-resident individuals
+#   5                companies (pessoas coletivas)
+#   6                the state and public bodies
+#   70, 74, 75       undivided estates (heranças indivisas)
+#   71               non-resident companies
+#   72               investment funds
+#   77               numbers assigned ex officio
+#   78               non-residents in the VAT refund scheme (assigned ex officio)
+#   79               exceptional regime (Expo 98)
+#   8                sole traders (empresário em nome individual; no longer assigned)
+#   90, 91           condominiums, irregular companies, undivided estates
+#   98               non-residents without a permanent establishment
+#   99               civil companies without legal personality
+# 4, 7 and 9 are valid only in the two-digit prefixes listed.
+NIF_FIRST_DIGITS = frozenset("123568")
+NIF_PREFIXES = frozenset(("45", "70", "71", "72", "74", "75", "77", "78", "79", "90", "91", "98", "99"))
+# The number a till prints for "Consumidor Final": checksum-valid, but nobody's.
+GENERIC_CONSUMER_NIF = "999999990"
+
+
+def nif_checksum_ok(digits: str) -> bool:
     weighted_sum = sum(int(digit) * weight for digit, weight in zip(digits[:8], range(9, 1, -1)))
     check_digit = 11 - weighted_sum % 11
     if check_digit >= 10:
         check_digit = 0
-    return digits if int(digits[-1]) == check_digit else None
+    return int(digits[-1]) == check_digit
+
+
+def normalize_nif(value: object) -> str | None:
+    """Nine digits with a valid first digit and checksum; None otherwise.
+
+    999999990, the generic final-consumer number, is not a taxpayer's NIF and
+    is rejected (``is_consumer_final_buyer`` recognises it).
+    """
+
+    digits = re.sub(r"\D", "", str(value or ""))
+    if len(digits) != 9 or len(set(digits)) == 1 or digits == GENERIC_CONSUMER_NIF:
+        return None
+    if digits[0] not in NIF_FIRST_DIGITS and digits[:2] not in NIF_PREFIXES:
+        return None
+    return digits if nif_checksum_ok(digits) else None
 
 
 def nif_digits(value: object) -> str | None:
@@ -80,7 +115,17 @@ def is_consumer_final_evidence(value: object) -> bool:
     text = unicodedata.normalize("NFKD", str(value or "").casefold())
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
-    return "consumidor final" in text
+    return re.search(r"\bcons(?:umidor)? final\b", text) is not None
+
+
+def is_consumer_final_buyer(value: object) -> bool:
+    """A buyer field that names no buyer: 999999990, or "Consumidor Final" without a number."""
+
+    text = str(value or "")
+    digits = re.sub(r"\D", "", text)
+    if digits == GENERIC_CONSUMER_NIF:
+        return True
+    return not digits and is_consumer_final_evidence(text)
 
 
 def consumer_final_agreement(candidates: Iterable[NifCandidate]) -> int:
@@ -115,7 +160,8 @@ def resolve_nif_value(value: object, evidence: object) -> tuple[str, str | None]
 
 def nif_fallback_reasons(seller: object, buyer: object) -> list[str]:
     seller_text = str(seller or "").strip()
-    buyer_text = str(buyer or "").strip()
+    # "Consumidor Final" (or 999999990) is no buyer: nothing to re-read.
+    buyer_text = "" if is_consumer_final_buyer(buyer) else str(buyer or "").strip()
     normalized_seller = normalize_nif(seller_text)
     normalized_buyer = normalize_nif(buyer_text)
     reasons: list[str] = []
