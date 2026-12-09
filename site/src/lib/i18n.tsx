@@ -18,6 +18,8 @@ const EN: Record<string, string> = {
   "talão, início": "talão, home", "Vistas": "Views", "Língua": "Language", "Abrir o menu": "Open the menu", "Fechar o menu": "Close the menu", "o lote continua a ler": "the batch keeps reading",
   "Desligar o som da impressora": "Turn the printer sound off", "Ligar o som da impressora": "Turn the printer sound on",
   "som": "sound", "artigos": "items", "sair": "sign out",
+  "Conta": "Account", "Fecho de caixa": "Closing the till", "operador": "operator",
+  "sair da conta": "sign out", "a sair…": "signing out…",
   "Ler também os artigos e dar-lhes uma categoria (+5–10 s)": "Also read the items and give each a category (+5–10 s)",
   // the model
   "app desligada": "app is off", "sem ligação": "offline", "PC desligado": "PC is off", "a carregar {name}…": "loading {name}…",

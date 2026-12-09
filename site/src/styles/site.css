@@ -19,7 +19,69 @@
 }
 .auth-submit:hover:not(:disabled) { background: var(--stamp); color: var(--stamp-ink); }
 
-.account { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
-.account b { font-weight: 400; color: var(--ink-soft); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 720px) { .account b { display: none; } }
+/* The account: the operator's badge. Receipts print who served ("Opr: ..."), so
+   the person signed in is the till's operator: a dark card in the printer's colour,
+   hanging by a slot among the paper tags, with the initial in a rubber stamp. It
+   opens a strip of receipt (the till closing) with the stamp that signs out. */
+.account { position: relative; --badge-ink: #efe9dd; }
+.bar-tools > .account .tool { --tilt: 1.6deg; }
+.account-badge.tool { /* the same height as the paper tags beside it (their torn edge included) */
+  gap: 8px; padding: calc(var(--bar-pad, 18px) + 13px) 13px 16px 10px;
+  background: linear-gradient(to bottom, var(--machine-hi), var(--machine) 70%);
+  color: var(--machine-ink); border-radius: 0 0 10px 10px;
+  box-shadow: var(--shadow), inset 0 -2px 0 rgba(0, 0, 0, .25), inset 1px 0 0 rgba(255, 255, 255, .05);
+}
+.account-badge.tool::after { content: none; } /* a card, not torn paper */
+.account-badge::before { /* the slot the lanyard goes through */
+  content: ""; position: absolute; left: 50%; top: calc(var(--bar-pad, 18px) + 3px);
+  width: 18px; height: 4px; margin-left: -9px; border-radius: 2px;
+  background: var(--paper); box-shadow: inset 0 1px 1px rgba(0, 0, 0, .35);
+}
+.account-badge.tool:hover, .account-badge.tool[aria-expanded="true"] { color: var(--machine-ink); transform: translateY(-3px) rotate(0deg); }
+.account-initial {
+  display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--stamp); color: var(--stamp-ink); font: italic 400 14px/1 var(--serif);
+  box-shadow: inset 0 0 0 1.5px var(--stamp), inset 0 0 0 2.5px color-mix(in srgb, var(--stamp-ink) 70%, transparent);
+  transform: rotate(-10deg); transition: transform .35s cubic-bezier(.2, 1.6, .4, 1);
+}
+.account-badge:hover .account-initial, .account-badge[aria-expanded="true"] .account-initial { transform: rotate(-2deg) scale(1.06); }
+.account-name { font: italic 400 18px/1 var(--serif); color: var(--badge-ink); max-width: 11ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* the till closing: the same strip of receipt as the other lists */
+.select-pop.account-pop { left: auto; right: 0; width: min(300px, calc(100vw - 2 * var(--gutter))); transform-origin: 100% 0; transform: rotate(-.5deg); }
+.account-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 12px 14px 14px; border-bottom: 1.5px dashed var(--line); }
+.account-line { display: flex; align-items: baseline; min-width: 0; font-size: 12.5px; }
+.account-line > span { order: 0; font: 500 9.5px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.account-line::before { /* the dotted leader between label and value, as on a receipt */
+  content: ""; order: 1; flex: 1; min-width: 12px; margin: 0 6px; border-bottom: 1.5px dotted var(--line); transform: translateY(-3px);
+}
+.account-line > b { order: 2; min-width: 0; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the address on a line of its own, under its label: whole, never cut */
+.account-line.stack { flex-direction: column; align-items: stretch; gap: 5px; }
+.account-line.stack::before { content: none; }
+.account-line.stack > b { font-weight: 400; color: var(--ink-soft); white-space: normal; overflow-wrap: anywhere; }
+.account-out { /* a rubber stamp: press it to sign out */
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: calc(100% - 32px); margin: 14px 16px 8px; padding: 9px 12px;
+  border: 2px solid var(--stamp); border-radius: 4px; color: var(--stamp);
+  font: 600 11.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase;
+  transform: rotate(-2deg); transition: transform .3s cubic-bezier(.2, 1.6, .4, 1), background .15s, color .15s;
+}
+.account-out .ticket-icon { width: 16px; height: 16px; padding: 0; background: none; color: currentColor; }
+.account-out:hover:not(:disabled), .account-out:focus-visible { background: var(--stamp); color: var(--stamp-ink); transform: rotate(0deg) scale(1.02); outline: none; }
+.account-out:active:not(:disabled) { transform: rotate(0deg) scale(.97); }
+@media (prefers-reduced-motion: reduce) { .account-initial, .account-out { transition: none; } }
+
+/* on a phone, in the menu: a flat badge, and the strip opens inside the panel */
+@media (max-width: 900px) {
+  .bar-menu .account { width: 100%; }
+  .bar-menu .account-badge.tool { padding: 9px 14px 9px 10px; border: 0; border-radius: 8px; background: var(--machine); }
+  .bar-menu .account-badge::before { content: none; }
+  .bar-menu .select-pop.account-pop {
+    position: static; width: auto; margin: 12px 0 0; transform: none; filter: none; animation: none;
+    background: var(--paper); box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .bar-menu .select-pop.account-pop::after { content: none; }
+  .bar-menu .account-out { transform: rotate(-.6deg); } /* at full width a smaller tilt reads the same */
+}
 .auth-top { display: flex; align-items: center; justify-content: space-between; width: 100%; }

@@ -16,19 +16,52 @@ const VIEWS = [
   { to: "/definicoes", label: "definições" },
 ];
 
-function AccountButton() {
+// The account as the operator's badge: receipts print who served ("Opr: ..."), so
+// the person signed in is the till's operator. A dark card in the printer's colour,
+// apart from the paper tags; it opens a strip of receipt (the till closing) with
+// the account and the stamp that signs out.
+function AccountBadge() {
   const account = useAccount();
   const t = useT();
+  const [open, setOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const out = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    out.current?.focus();
+    const outside = (event: MouseEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("click", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("click", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
   if (!account) return null;
+  const name = (account.name || account.email.split("@")[0]).trim();
+  const first = name.split(/\s+/)[0];
   return (
-    <div className="account tool">
-      <b title={account.email}>{account.name || account.email}</b>
-      <span className="ticket-row inline">
-        <button type="button" className="ticket quiet" onClick={async () => {
-          await authClient.signOut();
-          window.location.assign("/entrar");
-        }}><TicketIcon name="logout" />{t("sair")}</button>
-      </span>
+    <div className="account" ref={root}>
+      <button type="button" className="account-badge tool" aria-haspopup="dialog" aria-expanded={open}
+        title={account.email} onClick={() => setOpen((on) => !on)}>
+        <span className="account-initial" aria-hidden="true">{first.charAt(0).toUpperCase()}</span>
+        <span className="account-name">{first}</span>
+      </button>
+      {open && (
+        <div className="select-pop account-pop" role="dialog" aria-label={t("Conta")}>
+          <p className="select-title"><span>{t("Fecho de caixa")}</span></p>
+          <div className="account-card">
+            <span className="account-line"><span>{t("operador")}</span><b>{name}</b></span>
+            <span className="account-line stack"><span>{t("email")}</span><b>{account.email}</b></span>
+          </div>
+          <button ref={out} type="button" className="account-out" disabled={leaving} onClick={async () => {
+            setLeaving(true);
+            await authClient.signOut();
+            window.location.assign("/entrar");
+          }}>
+            <TicketIcon name="logout" /><span>{leaving ? t("a sair…") : t("sair da conta")}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -88,7 +121,7 @@ export function Header() {
         </label>
         <LangSwitch />
         <ModelMenu />
-        <AccountButton />
+        <AccountBadge />
       </div>
       </div>
     </header>
