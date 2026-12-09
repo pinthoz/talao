@@ -27,6 +27,8 @@ interface BatchValue {
   /** Finish the readings in progress, then stop. */
   stopAfterThis: () => void;
   resume: () => void;
+  /** Put the photos that failed back in the queue. */
+  retryFailed: () => void;
   clear: () => void;
 }
 
@@ -40,7 +42,8 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   const [running, setRunning] = useState(false);
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
-  const runningRef = useRef(false);
+  // Workers reading now; photos added mid-batch top them up to AT_ONCE.
+  const active = useRef(0);
   const stop = useRef(false);
   // The loop outlives renders: it reads the current settings through this.
   const latest = useRef({ withItems, keep, setReading });
@@ -57,20 +60,17 @@ export function BatchProvider({ children }: { children: ReactNode }) {
     setJobs((list) => [...list, ...accepted.map((file, i) => ({ key: `${Date.now()}-${i}-${file.name}`, file, state: "waiting" as JobState }))]);
   }, []);
 
-  // AT_ONCE photos at a time, until the list is done or "stop after these".
-  const run = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    setRunning(true);
-    latest.current.setReading(true);
-    stop.current = false;
-    // Each worker takes the next waiting photo; update() marks it in jobsRef
-    // before any await, so two workers never take the same one.
-    const worker = async () => {
+  // Each worker takes the next waiting photo until the list is done or "stop
+  // after these"; update() marks it in jobsRef before any await, so two workers
+  // never take the same one.
+  const worker = useCallback(async () => {
+    active.current += 1;
+    if (active.current === 1) { setRunning(true); latest.current.setReading(true); }
+    try {
       for (;;) {
         const job = jobsRef.current.find((candidate) => candidate.state === "waiting");
         if (!job || stop.current) return;
-        update(job.key, { state: "reading" });
+        update(job.key, { state: "reading", error: undefined });
         const started = performance.now();
         try {
           const result = await api.extract(job.file, latest.current.withItems);
@@ -79,25 +79,35 @@ export function BatchProvider({ children }: { children: ReactNode }) {
             name: job.file.name, thumb: await makeThumb(job.file, result.rotation), ...result,
           };
           const saved = await latest.current.keep(reading, (await makePhoto(job.file, result.rotation)) || undefined, true);
-          update(job.key, { state: "done", reading, duplicate: Boolean(saved?.duplicate), seconds: (performance.now() - started) / 1000 });
+          if (!saved) {
+            // Read, but not in the history: an error, so it can be tried again.
+            update(job.key, { state: "error", error: t("lida, mas não ficou no histórico") });
+            continue;
+          }
+          update(job.key, { state: "done", reading, duplicate: Boolean(saved.duplicate), seconds: (performance.now() - started) / 1000 });
         } catch (error) {
           update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
+          // The model or the app is down: pause instead of failing every photo left.
+          if (!(error instanceof api.ApiFailure) || error.status >= 500) stop.current = true;
         }
       }
-    };
-    try {
-      await Promise.all(Array.from({ length: AT_ONCE }, worker));
     } finally {
-      runningRef.current = false;
-      setRunning(false);
-      latest.current.setReading(false);
+      active.current -= 1;
+      if (active.current === 0) { setRunning(false); latest.current.setReading(false); }
     }
   }, [update]);
 
+  // Start workers for the photos waiting, up to AT_ONCE in all.
+  const pump = useCallback(() => {
+    if (stop.current) return;
+    const waiting = jobsRef.current.filter((job) => job.state === "waiting").length;
+    for (let i = Math.min(AT_ONCE - active.current, waiting); i > 0; i--) void worker();
+  }, [worker]);
+
   // Start as soon as there is something waiting (unless stopped).
   useEffect(() => {
-    if (!runningRef.current && !stop.current && jobs.some((job) => job.state === "waiting")) void run();
-  }, [jobs, run]);
+    if (jobs.some((job) => job.state === "waiting")) pump();
+  }, [jobs, pump]);
 
   // Leaving the page would lose the photos not read yet.
   const unfinished = jobs.some((job) => job.state === "waiting" || job.state === "reading");
@@ -109,11 +119,15 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   }, [unfinished]);
 
   const stopAfterThis = useCallback(() => { stop.current = true; }, []);
-  const resume = useCallback(() => { stop.current = false; void run(); }, [run]);
-  const clear = useCallback(() => { if (!runningRef.current) setJobs([]); }, []);
+  const resume = useCallback(() => { stop.current = false; pump(); }, [pump]);
+  const retryFailed = useCallback(() => {
+    stop.current = false;
+    setJobs((list) => list.map((job) => (job.state === "error" ? { ...job, state: "waiting", error: undefined } : job)));
+  }, []);
+  const clear = useCallback(() => { if (!active.current) setJobs([]); }, []);
 
-  const value = useMemo(() => ({ jobs, running, add, stopAfterThis, resume, clear }),
-    [jobs, running, add, stopAfterThis, resume, clear]);
+  const value = useMemo(() => ({ jobs, running, add, stopAfterThis, resume, retryFailed, clear }),
+    [jobs, running, add, stopAfterThis, resume, retryFailed, clear]);
   return <BatchContext.Provider value={value}>{children}</BatchContext.Provider>;
 }
 

@@ -101,6 +101,29 @@ def _json_object(text: str) -> Any:
         return None
 
 
+def _salvage_list(text: str, *keys: str) -> list[Any] | None:
+    """The complete objects of a ``"key": [ {...}, {...}, {...`` list cut off at
+    the end (max_new_tokens reached on a long receipt); None if there is none."""
+
+    match = re.search(rf'"(?:{"|".join(map(re.escape, keys))})"\s*:\s*\[', text)
+    if not match:
+        return None
+    decoder = json.JSONDecoder()
+    rows: list[Any] = []
+    position = match.end()
+    while True:
+        while position < len(text) and text[position] in " \t\r\n,":
+            position += 1
+        if position >= len(text) or text[position] == "]":
+            break
+        try:
+            row, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            break
+        rows.append(row)
+    return rows or None
+
+
 def parse_amount(value: Any) -> Decimal | None:
     text = re.sub(r"[^\d,.-]", "", str(value or ""))
     if not re.search(r"\d", text):
@@ -142,7 +165,7 @@ def parse_items_output(text: str) -> list[dict[str, str]]:
     """Return ``[{"description", "quantity", "amount"}]``; drops section headers and empty lines."""
 
     value = _json_object(text)
-    rows = value.get("items") if isinstance(value, dict) else None
+    rows = value.get("items") if isinstance(value, dict) else _salvage_list(text, "items")
     if not isinstance(rows, list):
         return []
     items = []

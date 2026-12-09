@@ -261,11 +261,32 @@ NIF_ROLES_USER_PROMPT = (
 )
 
 
+def _field_text(value: Any) -> str:
+    return "" if value is None else " ".join(str(value).split())
+
+
 def canonical_target(target: dict[str, Any]) -> dict[str, str]:
-    return {
-        field: " ".join(str(target.get(field, "")).strip().split())
-        for field in FIELDS
-    }
+    return {field: _field_text(target.get(field)) for field in FIELDS}
+
+
+# One complete "key": "string" (or null) pair, for answers cut off mid-JSON.
+_JSON_PAIR = re.compile(r'"(\w+)"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|null\b)')
+
+
+def _salvage_pairs(text: str, keys: tuple[str, ...]) -> dict[str, str]:
+    """The complete top-level string fields of a truncated or malformed answer;
+    the value cut off at the end (no closing quote) is left out."""
+
+    found: dict[str, str] = {}
+    for match in _JSON_PAIR.finditer(text):
+        key, value = match.group(1), match.group(2)
+        if key not in keys or key in found:
+            continue
+        try:
+            found[key] = json.loads(f'"{value}"') if value is not None else ""
+        except json.JSONDecodeError:
+            continue
+    return found
 
 
 def target_json(target: dict[str, Any]) -> str:
@@ -519,19 +540,18 @@ def parse_json_output(
 ) -> dict[str, str]:
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
     start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start < 0 or end < start:
-        return {field: "" for field in (*FIELDS, *extra_fields)}
-    try:
-        value = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError:
-        return {field: "" for field in (*FIELDS, *extra_fields)}
+    value: Any = None
+    if start >= 0 and end > start:
+        try:
+            value = json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError:
+            value = None
     if not isinstance(value, dict):
-        return {field: "" for field in (*FIELDS, *extra_fields)}
+        # Cut off by max_new_tokens or otherwise broken: keep the fields that
+        # came back whole instead of dropping all of them.
+        value = _salvage_pairs(cleaned[max(start, 0):], (*FIELDS, *extra_fields))
     result = canonical_target(value)
-    result.update({
-        field: " ".join(str(value.get(field, "") or "").split())
-        for field in extra_fields
-    })
+    result.update({field: _field_text(value.get(field)) for field in extra_fields})
     return result
 
 

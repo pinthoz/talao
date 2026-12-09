@@ -126,7 +126,7 @@ const EN: Record<string, string> = {
   "Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.": "Several photos at once: they are read four at a time and kept in the history.",
   "Larga aqui as fotos": "Drop the photos here", "escolhe várias": "choose several", "JPG, PNG ou WebP": "JPG, PNG or WebP",
   "de {n} lidas": "of {n} read", "{n} com erro": "{n} with errors", "parar depois destas": "stop after these",
-  "continuar": "continue", "limpar a lista": "clear the list", "ver no histórico": "see in the history",
+  "continuar": "continue", "tentar de novo as {n} com erro": "retry the {n} that failed", "lida, mas não ficou no histórico": "read, but not kept in the history", "limpar a lista": "clear the list", "ver no histórico": "see in the history",
   "Uma linha por foto, com as que ainda não foram lidas ou deram erro": "One row per photo, including those not read yet or that failed",
   "Uma linha por artigo": "One row per item", "nif emitente": "seller tax id", "ficheiro": "file", "estado": "state",
   "categoria do artigo": "item category", "{n} fotos": "{n} photos", "{n} artigos": "{n} items", "{n} guardadas": "{n} saved",

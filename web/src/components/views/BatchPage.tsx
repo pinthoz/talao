@@ -19,7 +19,7 @@ export function BatchPage() {
   usePageState();
   const t = useT();
   const { status } = useServer();
-  const { jobs, running, add, stopAfterThis, resume, clear } = useBatch();
+  const { jobs, running, add, stopAfterThis, resume, retryFailed, clear } = useBatch();
 
   // Drop anywhere on the page.
   useEffect(() => {
@@ -89,6 +89,7 @@ export function BatchPage() {
             <span className="batch-controls">
               {running && <button type="button" className="ticket quiet" onClick={stopAfterThis}><TicketIcon name="pause" />{t("parar depois destas")}</button>}
               {!running && waiting > 0 && <button type="button" className="ticket quiet" onClick={resume}><TicketIcon name="play" />{t("continuar")}</button>}
+              {!running && failed > 0 && <button type="button" className="ticket quiet" onClick={retryFailed}><TicketIcon name="play" />{t("tentar de novo as {n} com erro", { n: failed })}</button>}
               {!running && <button type="button" className="ticket quiet" onClick={clear}><TicketIcon name="clear" />{t("limpar a lista")}</button>}
             </span>
           </div>

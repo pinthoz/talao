@@ -3,7 +3,9 @@ import type { HistoryFilters, ReadResult, Reading, ReadingsPage, ServerStatus, S
 
 import { t } from "./i18n";
 
-export class ApiFailure extends Error {}
+export class ApiFailure extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
@@ -11,7 +13,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try { payload = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {
     const message = (payload as { error?: unknown } | null)?.error;
-    throw new ApiFailure(typeof message === "string" ? t(message) : t("Erro {status}", { status: response.status }));
+    throw new ApiFailure(typeof message === "string" ? t(message) : t("Erro {status}", { status: response.status }), response.status);
   }
   return payload as T;
 }

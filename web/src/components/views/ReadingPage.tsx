@@ -63,6 +63,7 @@ export function ReadingPage() {
             <button type="button" onClick={() => downloadCsv(reading)}>{t("descarregar csv")}</button>
             <button type="button" onClick={async () => {
               if (!window.confirm(t("Apagar a fatura de {company} do histórico?", { company: reading.fields.company || t("emitente desconhecido") }))) return;
+              edit.cancel(); // an edit saved after the delete would bring the reading back
               if (await remove(reading.id)) { toast(t("Fatura apagada")); navigate("/historico"); }
             }}>{t("apagar")}</button>
           </nav>

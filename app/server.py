@@ -127,7 +127,8 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
     async def no_store(request: Request, call_next):
         response = await call_next(request)
         if request.url.path.startswith(("/api/", "/v1/")):
-            response.headers["Cache-Control"] = "no-store"
+            # The photos set their own (a reading's photo never changes).
+            response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         return response
 
