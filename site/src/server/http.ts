@@ -6,8 +6,11 @@ export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** Same as Response.json (which not every TS lib declares): JSON body, application/json. */
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
+  return new Response(JSON.stringify(body), {
+    status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
+  });
 }
 
 export interface User { id: string; email: string; name: string }
@@ -28,6 +31,23 @@ export function sameOrigin(request: Request): void {
   if (originHost !== host) throw new HttpError(403, "Pedido de outro site recusado.");
 }
 
+/**
+ * A JSON write must say so. Another site's form can only send form or text bodies
+ * without the browser asking first, so this also covers requests without Origin.
+ */
+export function requireJson(request: Request): void {
+  const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") throw new HttpError(415, "O pedido tem de ser JSON (Content-Type: application/json).");
+}
+
+/** Bodies a cross-site form can send without a preflight: never what the pages send. */
+export function refuseFormBody(request: Request): void {
+  const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type === "application/x-www-form-urlencoded" || type === "multipart/form-data" || type === "text/plain") {
+    throw new HttpError(415, "Tipo de pedido recusado.");
+  }
+}
+
 type Handler<C> = (request: Request, context: C) => Promise<Response>;
 
 export function handle<C>(handler: Handler<C>): Handler<C> {
@@ -40,6 +60,30 @@ export function handle<C>(handler: Handler<C>): Handler<C> {
       return json({ error: "Erro no servidor. Tenta outra vez." }, 500);
     }
   };
+}
+
+/**
+ * An answer sent part by part (exports of any size: Vercel caps a buffered answer
+ * at 4.5 MB). The first part is awaited before answering, so a failure there is
+ * still an ordinary error; a later one ends the download early.
+ */
+export async function streamed(parts: AsyncGenerator<string>, headers: Record<string, string>): Promise<Response> {
+  const encoder = new TextEncoder();
+  let next = await parts.next();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (next.done) { controller.close(); return; }
+      controller.enqueue(encoder.encode(next.value));
+      try {
+        next = await parts.next();
+      } catch (error) {
+        console.error(error);
+        controller.error(error);
+      }
+    },
+    async cancel() { await parts.return(undefined); },
+  });
+  return new Response(stream, { headers: { "Cache-Control": "no-store", ...headers } });
 }
 
 /** The request body, refused when it is larger than `limit` bytes. */
