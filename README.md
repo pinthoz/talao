@@ -9,8 +9,9 @@ Qwen3-VL-4B served by llama.cpp; nothing is sent anywhere.
 
 - Drop, paste or photograph an invoice; the result comes out of a printer as a
   receipt, with a stamp when the items add up to the total.
-- Fields can be corrected in place and exported as JSON or CSV. The last 24
-  readings stay in the browser's local storage; nothing is written to disk.
+- Fields can be corrected in place and exported as JSON or CSV. Every reading
+  and its photo are kept in the history, a SQLite file on this computer
+  (`data/talao.db`).
 - Landscape photos are turned upright by a small orientation classifier
   (PaddleOCR's PP-LCNet_x1_0_doc_ori, about 30 ms on the CPU). When it is unsure,
   the invoice model reads both turns and keeps the more plausible one.

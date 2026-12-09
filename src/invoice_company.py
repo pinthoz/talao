@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import unicodedata
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
@@ -123,6 +124,39 @@ def load_deployment_company_lexicon(
     return load_company_lexicon(path, aliases_path=aliases_path)
 
 
+def _mtime(path: str | Path | None) -> int | None:
+    try:
+        return Path(path).stat().st_mtime_ns if path is not None else None
+    except OSError:
+        return None
+
+
+_LEXICON_CACHE: dict[tuple[Any, ...], CompanyLexicon] = {}
+_LEXICON_LOCK = threading.Lock()
+
+
+def cached_deployment_company_lexicon(
+    path: str | Path | None = None,
+    *,
+    aliases_path: str | Path | None = DEFAULT_COMPANY_ALIASES,
+) -> CompanyLexicon:
+    """``load_deployment_company_lexicon``, read again only when a file changes.
+
+    Every reading used to parse both JSON files; the key holds the paths and
+    their modification times, so an edited file is picked up on the next call.
+    """
+
+    lexicon_path = Path(path or DEFAULT_COMPANY_LEXICON)
+    key = (str(lexicon_path), _mtime(lexicon_path), str(aliases_path), _mtime(aliases_path))
+    with _LEXICON_LOCK:
+        cached = _LEXICON_CACHE.get(key)
+        if cached is None:
+            cached = load_deployment_company_lexicon(lexicon_path, aliases_path=aliases_path)
+            _LEXICON_CACHE.clear()
+            _LEXICON_CACHE[key] = cached
+        return cached
+
+
 def canonicalize_company(
     value: Any,
     lexicon: CompanyLexicon,
@@ -152,9 +186,14 @@ def canonicalize_company(
         if not candidate:
             continue
         padded_candidate = f" {candidate} "
-        if padded_candidate in padded_value and len(candidate.split()) == 1:
-            score = 0.96 if normalized.startswith(candidate + " ") else 0.93
-            scored.append((score, company, "prediction_contains_canonical"))
+        # A one-word name ("galp", "amelia", "aki") stands for a longer one only
+        # when the longer one starts with it ("Galp Energia", "Worten
+        # Equipamentos"): inside a name it is usually a person's or a place's
+        # ("Farmácia Amélia", "Talho Aki"), and matching it there invented a
+        # seller conflict and a re-read.
+        if len(candidate.split()) == 1 and padded_candidate in padded_value:
+            if normalized.startswith(candidate + " "):
+                scored.append((0.96, company, "prediction_contains_canonical"))
             continue
         if padded_value in padded_candidate and len(normalized) >= 4:
             coverage = len(normalized) / max(1, len(candidate))
@@ -199,7 +238,7 @@ def company_fallback_reasons(
 def company_crops(image: Image.Image) -> list[tuple[str, Image.Image]]:
     width, height = image.size
     return [
-        ("full", image.copy()),
+        ("full", image),  # the image itself: a re-read of it reuses its encoding
         ("header", image.crop((0, 0, width, max(1, int(height * 0.45))))),
         ("upper", image.crop((0, 0, width, max(1, int(height * 0.65))))),
     ]

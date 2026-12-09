@@ -18,8 +18,10 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Iterable, Mapping
+
+from invoice_amounts import format_amount, parse_amount  # noqa: F401 (re-exported)
 
 CATEGORIES = (
     "alimentação",
@@ -101,45 +103,6 @@ def _json_object(text: str) -> Any:
         return None
 
 
-def _salvage_list(text: str, *keys: str) -> list[Any] | None:
-    """The complete objects of a ``"key": [ {...}, {...}, {...`` list cut off at
-    the end (max_new_tokens reached on a long receipt); None if there is none."""
-
-    match = re.search(rf'"(?:{"|".join(map(re.escape, keys))})"\s*:\s*\[', text)
-    if not match:
-        return None
-    decoder = json.JSONDecoder()
-    rows: list[Any] = []
-    position = match.end()
-    while True:
-        while position < len(text) and text[position] in " \t\r\n,":
-            position += 1
-        if position >= len(text) or text[position] == "]":
-            break
-        try:
-            row, position = decoder.raw_decode(text, position)
-        except json.JSONDecodeError:
-            break
-        rows.append(row)
-    return rows or None
-
-
-def parse_amount(value: Any) -> Decimal | None:
-    text = re.sub(r"[^\d,.-]", "", str(value or ""))
-    if not re.search(r"\d", text):
-        return None
-    if "," in text:
-        text = text.replace(".", "").replace(",", ".")
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
-
-
-def format_amount(value: Decimal | None) -> str:
-    return "" if value is None else f"{value.quantize(Decimal('0.01'))}".replace(".", ",")
-
-
 _LEADING_TAX_CODE = re.compile(r"^\(\s*[A-Z0-9]{1,2}\s*\)\s*", re.I)
 _SECTION_HEADER = re.compile(r":\s*$")
 # Receipt lines the model sometimes appends to a description or lists as items.
@@ -161,11 +124,48 @@ def clean_description(text: str) -> str:
     return _TRAILING_NOISE.sub("", text).strip()
 
 
+def _truncated_items_object(text: str) -> Any:
+    """The complete lines of an items answer cut off mid-way (the token budget ran out).
+
+    ``{"items":[{...},{...},{"descr`` -> ``{"items":[{...},{...}]}``: closed
+    after the last complete line, trying the last few ``}`` from the end.
+    """
+
+    start = text.find("{")
+    if start < 0 or '"items"' not in text:
+        return None
+    ends = [index for index, char in enumerate(text) if char == "}" and index > start]
+    for end in reversed(ends[-8:]):
+        try:
+            value = json.loads(text[start : end + 1] + "]}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("items"), list):
+            return value
+    return None
+
+
+def items_token_budget(size: tuple[int, int], base: int = 1536, ceiling: int = 3584) -> int:
+    """The items answer's max_new_tokens for an upright receipt of this (width, height).
+
+    1536 tokens hold about 43 lines; a long receipt photographed whole is a
+    tall strip, so the budget grows with height / width beyond 2.5 (twice at
+    5, up to ``ceiling``). It is a cap, not a cost: a short answer stops at
+    its end whatever the budget, so only receipts that need it take longer.
+    """
+
+    width, height = size
+    aspect = height / max(1, width)
+    return int(min(ceiling, max(base, round(base * aspect / 2.5 / 64) * 64)))
+
+
 def parse_items_output(text: str) -> list[dict[str, str]]:
     """Return ``[{"description", "quantity", "amount"}]``; drops section headers and empty lines."""
 
     value = _json_object(text)
-    rows = value.get("items") if isinstance(value, dict) else _salvage_list(text, "items")
+    if value is None:
+        value = _truncated_items_object(text)
+    rows = value.get("items") if isinstance(value, dict) else None
     if not isinstance(rows, list):
         return []
     items = []

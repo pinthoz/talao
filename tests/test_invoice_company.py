@@ -74,6 +74,21 @@ class CompanyTests(unittest.TestCase):
         self.assertEqual(selected, "bricomarché")
         self.assertEqual(agreement, 2)
 
+    def test_one_word_names_match_only_at_the_start(self) -> None:
+        lexicon = CompanyLexicon(companies=("amelia", "aki", "eva", "galp", "worten"), aliases={})
+        for name in ("Farmácia Amélia", "Talho Aki", "Pastelaria Eva", "Posto da Galp"):
+            with self.subTest(name=name):
+                self.assertFalse(canonicalize_company(name, lexicon).matched)
+        for name, canonical in (("Galp Energia", "galp"), ("WORTEN Equipamentos para o Lar SA", "worten"),
+                                ("Amélia", "amelia"), ("aki", "aki")):
+            with self.subTest(name=name):
+                self.assertEqual(canonicalize_company(name, lexicon).canonical, canonical)
+
+    def test_one_word_entries_of_the_real_lexicon(self) -> None:
+        lexicon = load_deployment_company_lexicon()
+        self.assertFalse(canonicalize_company("Farmácia Amélia", lexicon).matched)
+        self.assertEqual(canonicalize_company("Intermarché Lamego", lexicon).canonical, "intermarche")
+
     def test_deployment_aliases_are_explicit_and_separate(self) -> None:
         lexicon = load_deployment_company_lexicon()
         self.assertEqual(

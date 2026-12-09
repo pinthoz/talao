@@ -46,7 +46,7 @@ def focus_receipt(image: Image.Image) -> tuple[Image.Image, dict[str, Any]]:
     model's visual token budget on the document instead of the surroundings.
     """
 
-    original = image.convert("RGB")
+    original = image if image.mode == "RGB" else image.convert("RGB")
     original_width, original_height = original.size
     base_audit: dict[str, Any] = {
         "mode": "receipt",
@@ -166,7 +166,8 @@ def prepare_invoice_image(
         raise ValueError(
             f"image focus desconhecido: {mode!r}; use {VALID_IMAGE_FOCUS_MODES}"
         )
-    converted = image.convert("RGB")
+    # Callers never draw on the result, so an RGB image is used as it is (no copy).
+    converted = image if image.mode == "RGB" else image.convert("RGB")
     if normalized_mode == "receipt":
         return focus_receipt(converted)
     width, height = converted.size

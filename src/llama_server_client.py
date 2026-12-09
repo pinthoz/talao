@@ -1,8 +1,9 @@
 """Generate with a GGUF model served by a local llama.cpp ``llama-server``.
 
-The Hugging Face processor still builds the prompt and decides the image size,
-so llama.cpp receives the same chat template, pixels, and visual token budget
-as the transformers path. Only the forward passes move to llama.cpp.
+The processor (qwen_processor.ChatProcessor, or the Hugging Face one) still
+builds the prompt and decides the image size, so llama.cpp receives the same
+chat template, pixels, and visual token budget as the transformers path. Only
+the forward passes move to llama.cpp.
 """
 
 from __future__ import annotations
@@ -10,12 +11,17 @@ from __future__ import annotations
 import base64
 import io
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
+from concurrent.futures import Future
 from typing import Any
 
 from PIL import Image
+
+from qwen_processor import image_sizer
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8089"
 HF_IMAGE_PLACEHOLDER = "<|vision_start|><|image_pad|><|vision_end|>"
@@ -58,18 +64,80 @@ def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5)
     return model_path.replace("\\", "/").rsplit("/", 1)[-1] or None
 
 
-def processor_image_size(processor: Any, image: Image.Image, max_pixels: int | None) -> tuple[int, int]:
-    """Return the (width, height) the Hugging Face processor would resize this image to."""
+def llama_server_busy(url: str = DEFAULT_SERVER_URL, timeout: float = 1.0) -> bool | None:
+    """True when a slot is generating (a reading, maybe from another app behind the
+    tunnel), False when all are idle, None when llama-server does not say (not
+    running, or started with --no-slots)."""
 
-    kwargs = {"max_pixels": max_pixels} if max_pixels else {}
-    grid = processor.image_processor(images=[image], return_tensors="pt", **kwargs)["image_grid_thw"]
-    _, grid_height, grid_width = (int(value) for value in grid[0])
-    patch = int(processor.image_processor.patch_size)
-    return grid_width * patch, grid_height * patch
+    try:
+        slots = _request_json(f"{url}/slots", timeout=timeout)
+    except (LlamaServerError, ValueError):
+        return None
+    if not isinstance(slots, list):
+        return None
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        # Newer builds say is_processing; older ones give a state (0 idle, 1 processing).
+        if slot.get("is_processing") or slot.get("state", 0) not in (0, None):
+            return True
+    return False
+
+
+def processor_image_size(processor: Any, image: Image.Image, max_pixels: int | None) -> tuple[int, int]:
+    """Return the (width, height) the Hugging Face processor would resize this image to.
+
+    Qwen's resize rule as arithmetic (qwen_processor.smart_resize) on the
+    processor's patch size, merge size and pixel budget: the same size as
+    running the image processor, without its 0.2-0.3 s on a 12 MP photo.
+    """
+
+    return image_sizer(processor.image_processor).output_size(image.size, max_pixels)
+
+
+class Completion(str):
+    """The generated text, with how the generation stopped.
+
+    ``hit_token_limit`` is true when llama-server stopped at ``n_predict``
+    (``stop_type == "limit"``): the answer is probably cut short.
+    """
+
+    stop_type: str
+    hit_token_limit: bool
+    tokens_predicted: int | None
+
+    def __new__(cls, text: str, *, stop_type: str = "", hit_token_limit: bool = False,
+                tokens_predicted: int | None = None) -> "Completion":
+        completion = super().__new__(cls, text)
+        completion.stop_type = stop_type
+        completion.hit_token_limit = hit_token_limit
+        completion.tokens_predicted = tokens_predicted
+        return completion
+
+    @classmethod
+    def from_response(cls, result: dict[str, Any]) -> "Completion":
+        stop_type = str(result.get("stop_type") or "")
+        return cls(
+            str(result.get("content") or ""),
+            stop_type=stop_type,
+            hit_token_limit=stop_type == "limit" or bool(result.get("stopped_limit")),
+            tokens_predicted=result.get("tokens_predicted"),
+        )
+
+
+def hit_token_limit(text: object) -> bool:
+    """True when ``text`` is a Completion that stopped at its token budget."""
+
+    return bool(getattr(text, "hit_token_limit", False))
 
 
 class LlamaServerModel:
     """Stands in for the transformers model in ``predict_qwen3_vl``."""
+
+    # PNGs kept for images still in use: a reading sends the same image (and
+    # crops of it) several times at the same size, the fields, the items and
+    # some re-reads, and resizing and encoding it takes 50-150 ms each time.
+    ENCODED_IMAGES = 8
 
     def __init__(self, url: str = DEFAULT_SERVER_URL, *, props: dict[str, Any] | None = None, timeout: float = 600):
         self.url = url.rstrip("/")
@@ -80,6 +148,8 @@ class LlamaServerModel:
         # Requests the server decodes at the same time (scripts/start_llama_server.ps1 -Parallel).
         self.slots = max(1, int(props.get("total_slots", 1)))
         self.last_timings: dict[str, Any] = {}
+        self._encoded: dict[tuple[int, tuple[int, int]], tuple[weakref.ref, Future]] = {}
+        self._encoded_lock = threading.Lock()
 
     def request_body(self, prompt: str, image_png: bytes, max_new_tokens: int) -> dict[str, Any]:
         if prompt.count(HF_IMAGE_PLACEHOLDER) != 1:
@@ -97,7 +167,7 @@ class LlamaServerModel:
             "cache_prompt": False,
         }
 
-    def generate_text_only(self, prompt: str, max_new_tokens: int) -> str:
+    def generate_text_only(self, prompt: str, max_new_tokens: int) -> Completion:
         """Greedy completion of a prompt without an image (same sampling as ``generate``)."""
 
         if HF_IMAGE_PLACEHOLDER in prompt:
@@ -112,19 +182,58 @@ class LlamaServerModel:
             "cache_prompt": False,
         }
         result = _request_json(f"{self.url}/completion", body, timeout=self.timeout)
-        return result["content"]
+        return Completion.from_response(result)
 
-    def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int) -> str:
-        max_pixels = getattr(getattr(processor, "image_processor", None), "max_pixels", None)
+    def encoded_image(self, image: Image.Image, size: tuple[int, int]) -> bytes:
+        """``image`` resized to ``size`` as PNG, encoded once while the image lives.
+
+        Keyed by the image object (checked through a weak reference, so a
+        new image that reuses an old one's id is not mistaken for it) and
+        the size. Two threads asking for the same PNG at once share one
+        encoding.
+        """
+
+        key = (id(image), tuple(size))
+        with self._encoded_lock:
+            entry = self._encoded.get(key)
+            owner = entry is None or entry[0]() is not image
+            if owner:
+                for stale in [k for k, (ref, _) in self._encoded.items() if ref() is None]:
+                    del self._encoded[stale]
+                while len(self._encoded) >= self.ENCODED_IMAGES:
+                    del self._encoded[next(iter(self._encoded))]
+                entry = (weakref.ref(image), Future())
+                self._encoded[key] = entry
+        future = entry[1]
+        if owner:
+            try:
+                rgb = image if image.mode == "RGB" else image.convert("RGB")
+                resized = rgb if rgb.size == tuple(size) else rgb.resize(size, Image.BICUBIC)
+                buffer = io.BytesIO()
+                # Lossless either way; level 1 encodes about 3x faster than the default.
+                resized.save(buffer, format="PNG", compress_level=1)
+                future.set_result(buffer.getvalue())
+            except BaseException as error:
+                future.set_exception(error)
+                with self._encoded_lock:
+                    self._encoded.pop(key, None)
+                raise
+        return future.result()
+
+    def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int,
+                 *, max_pixels: int | None = None) -> Completion:
+        """Greedy completion of ``prompt`` with ``image`` at most ``max_pixels`` (the processor's budget if None).
+
+        The budget is an argument, not processor state, so one processor
+        serves every slot at once.
+        """
+
         size = processor_image_size(processor, image, max_pixels)
-        resized = image.convert("RGB").resize(size, Image.BICUBIC)
-        buffer = io.BytesIO()
-        # Lossless either way; level 1 encodes about 3x faster than the default.
-        resized.save(buffer, format="PNG", compress_level=1)
+        image_png = self.encoded_image(image, size)
         started = time.perf_counter()
         result = _request_json(
             f"{self.url}/completion",
-            self.request_body(prompt, buffer.getvalue(), max_new_tokens),
+            self.request_body(prompt, image_png, max_new_tokens),
             timeout=self.timeout,
         )
         self.last_timings = {
@@ -132,4 +241,4 @@ class LlamaServerModel:
             "request_seconds": time.perf_counter() - started,
             "image_size": list(size),
         }
-        return result["content"]
+        return Completion.from_response(result)

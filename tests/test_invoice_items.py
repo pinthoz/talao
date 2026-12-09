@@ -11,6 +11,7 @@ from invoice_items import (  # noqa: E402
     FALLBACK_CATEGORY,
     category_messages,
     clean_description,
+    items_token_budget,
     items_total_check,
     keyword_category,
     normalize_category,
@@ -19,6 +20,23 @@ from invoice_items import (  # noqa: E402
     receipt_category,
     section_category,
 )
+
+
+class LongReceiptTests(unittest.TestCase):
+    def test_an_answer_cut_short_keeps_its_complete_lines(self) -> None:
+        cut = '{"items":[{"descricao":"PAO","valor":"1,00"},{"descricao":"LEITE","valor":"0,8'
+        self.assertEqual([item["description"] for item in parse_items_output(cut)], ["PAO"])
+        cut_in_key = '{"items":[{"descricao":"PAO","valor":"1,00"},{"descricao":"OVOS","valor":"2,10"},{"desc'
+        self.assertEqual(len(parse_items_output(cut_in_key)), 2)
+        self.assertEqual(parse_items_output('{"items":[{"descri'), [])
+        self.assertEqual(parse_items_output("nothing"), [])
+
+    def test_budget_grows_with_the_receipt_length(self) -> None:
+        self.assertEqual(items_token_budget((1000, 1000)), 1536)
+        self.assertEqual(items_token_budget((1000, 2500)), 1536)
+        self.assertEqual(items_token_budget((1000, 5000)), 3072)
+        self.assertEqual(items_token_budget((100, 5000)), 3584)  # the ceiling
+        self.assertEqual(items_token_budget((0, 10)), 3584)
 
 
 class ItemParsingTests(unittest.TestCase):

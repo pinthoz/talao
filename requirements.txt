@@ -1,17 +1,16 @@
-# The GPU work runs in llama.cpp; Python only builds the prompt, resizes the
-# image (the Qwen3-VL processor) and runs the small orientation classifier,
-# so the CPU build of PyTorch is enough.
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.9.1
-torchvision==0.24.1
-transformers==4.57.6
-peft>=0.17,<1
+# The GPU work runs in llama.cpp; Python only builds the prompt (the model's
+# chat template, with jinja2), works out the image size (src/qwen_processor.py,
+# no PyTorch) and runs the small orientation classifier (onnxruntime).
 Pillow>=10,<12
 numpy>=1.26,<3
 onnxruntime>=1.20,<2
-tqdm>=4.66,<5
+jinja2>=3.1,<4
 # The web server and the API
 fastapi>=0.115,<1
 uvicorn>=0.32,<1
 # Tests only (FastAPI's TestClient)
 httpx>=0.27,<1
+# Optional, tests only: tests/test_qwen_processor.py compares the prompts and
+# image sizes with Hugging Face's processor when these are installed:
+#   --extra-index-url https://download.pytorch.org/whl/cpu
+#   torch==2.9.1 torchvision==0.24.1 transformers==4.57.6

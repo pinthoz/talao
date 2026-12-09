@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -56,6 +57,28 @@ def load_company_registry(path: Path | None = None) -> dict[str, str]:
             raise ValueError(f"Empty name in company registry: {raw_nif}")
         registry[nif] = company
     return registry
+
+
+_REGISTRY_CACHE: dict[tuple[str, int | None], dict[str, str]] = {}
+_REGISTRY_LOCK = threading.Lock()
+
+
+def cached_company_registry(path: Path | None = None) -> dict[str, str]:
+    """``load_company_registry``, read again only when the file changes (a copy each call)."""
+
+    registry_path = Path(path or DEFAULT_COMPANY_REGISTRY)
+    try:
+        mtime: int | None = registry_path.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    key = (str(registry_path), mtime)
+    with _REGISTRY_LOCK:
+        cached = _REGISTRY_CACHE.get(key)
+        if cached is None:
+            cached = load_company_registry(registry_path)
+            _REGISTRY_CACHE.clear()
+            _REGISTRY_CACHE[key] = cached
+        return dict(cached)
 
 
 def save_company_mapping(
