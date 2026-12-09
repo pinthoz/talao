@@ -238,7 +238,7 @@ def company_fallback_reasons(
 def company_crops(image: Image.Image) -> list[tuple[str, Image.Image]]:
     width, height = image.size
     return [
-        ("full", image.copy()),
+        ("full", image),  # the image itself: a re-read of it reuses its encoding
         ("header", image.crop((0, 0, width, max(1, int(height * 0.45))))),
         ("upper", image.crop((0, 0, width, max(1, int(height * 0.65))))),
     ]

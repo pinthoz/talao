@@ -4,7 +4,10 @@ import base64
 import io
 import json
 import sys
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from llama_server_client import (  # noqa: E402
     HF_IMAGE_PLACEHOLDER,
+    Completion,
     LlamaServerModel,
+    hit_token_limit,
     processor_image_size,
 )
 from predict_qwen3_vl import generate_text, generate_text_batch  # noqa: E402
@@ -115,6 +120,73 @@ class LlamaServerClientTests(unittest.TestCase):
         png = base64.b64decode(sent["body"]["prompt"]["multimodal_data"][0])
         self.assertEqual(Image.open(io.BytesIO(png)).size, (672, 896))
         self.assertEqual(processor.image_processor.max_pixels, 1003520)  # untouched
+
+    def test_completion_reports_the_token_limit(self) -> None:
+        def fake_urlopen(request, timeout):
+            return FakeResponse({"content": '{"items":[', "stop_type": "limit", "tokens_predicted": 64})
+
+        with patch("llama_server_client.urllib.request.urlopen", fake_urlopen):
+            raw = generate_text(self.model, FakeProcessor(), PROMPT, Image.new("RGB", (30, 50)), 64)
+        self.assertEqual(raw, '{"items":[')
+        self.assertTrue(hit_token_limit(raw))
+        self.assertEqual(raw.tokens_predicted, 64)
+        self.assertFalse(hit_token_limit(Completion.from_response({"content": "{}", "stop_type": "eos"})))
+        self.assertFalse(hit_token_limit("plain text"))
+
+
+class EncodedImageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.model = LlamaServerModel("http://server:1", props={"media_marker": "<m>"})
+
+    def test_an_image_is_encoded_once_per_size(self) -> None:
+        image = Image.new("RGB", (300, 500), "white")
+        with patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
+            first = self.model.encoded_image(image, (288, 512))
+            again = self.model.encoded_image(image, (288, 512))
+            self.assertEqual(save.call_count, 1)
+            self.model.encoded_image(image, (96, 160))
+            self.assertEqual(save.call_count, 2)
+            # Same pixels, another object: encoded on its own.
+            self.model.encoded_image(image.copy(), (288, 512))
+            self.assertEqual(save.call_count, 3)
+        self.assertIs(first, again)
+        self.assertEqual(Image.open(io.BytesIO(first)).size, (288, 512))
+
+    def test_concurrent_requests_share_one_encoding(self) -> None:
+        image = Image.new("RGB", (600, 900), "white")
+        with patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: self.model.encoded_image(image, (576, 896)), range(8)))
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(len(set(results)), 1)
+
+    def test_the_cache_is_bounded(self) -> None:
+        kept = [Image.new("RGB", (40, 40)) for _ in range(3 * LlamaServerModel.ENCODED_IMAGES)]
+        for image in kept:
+            self.model.encoded_image(image, (32, 32))
+        self.assertLessEqual(len(self.model._encoded), LlamaServerModel.ENCODED_IMAGES)
+
+
+class ConcurrentCropTests(unittest.TestCase):
+    def test_crops_run_at_once_and_keep_their_order(self) -> None:
+        state = {"running": 0, "peak": 0}
+        lock = threading.Lock()
+
+        class SlowModel(LlamaServerModel):
+            def generate(self, processor, prompt, image, max_new_tokens, **kwargs):
+                with lock:
+                    state["running"] += 1
+                    state["peak"] = max(state["peak"], state["running"])
+                time.sleep(0.05 * (10 - image.width))  # later crops finish first
+                with lock:
+                    state["running"] -= 1
+                return str(image.width)
+
+        model = SlowModel("http://server:1", props={"media_marker": "<m>", "total_slots": 4})
+        images = [Image.new("RGB", (width, 5)) for width in range(1, 7)]
+        self.assertEqual(generate_text_batch(model, FakeProcessor(), PROMPT, images, 8),
+                         [str(width) for width in range(1, 7)])
+        self.assertEqual(state["peak"], 4)
 
 
 if __name__ == "__main__":

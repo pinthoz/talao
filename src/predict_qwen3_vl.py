@@ -7,6 +7,7 @@ import json
 import os
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from PIL import Image
 # PyTorch, transformers' model classes, peft and tqdm are imported only by the
 # transformers backend and main(): the llama-server path (app/engine.py) never
 # needs them, and importing them took about 10 s.
-from llama_server_client import DEFAULT_SERVER_URL, LlamaServerModel
+from llama_server_client import DEFAULT_SERVER_URL, LlamaServerModel, hit_token_limit
 from invoice_total_fallback import (
     TotalCandidate,
     normalize_total,
@@ -115,6 +116,8 @@ from qwen_invoice_utils import (
 
 
 BACKENDS = ("transformers", "llama-server")
+# Requests one reading sends llama-server at once (it has four slots).
+MAX_CONCURRENT_REQUESTS = 4
 
 
 def parse_args() -> argparse.Namespace:
@@ -419,6 +422,8 @@ def extract_items(
     started = time.perf_counter()
     prompt = processor.apply_chat_template(items_messages(), tokenize=False, add_generation_prompt=True)
     raw_items = generate_text(model, processor, prompt, image, max_new_tokens, max_pixels)
+    # A long receipt can fill the budget: the lines read before the cut are kept.
+    truncated = hit_token_limit(raw_items)
     items = parse_items_output(raw_items)
     timings = {"items_seconds": time.perf_counter() - started, "category_seconds": 0.0}
     raw_categories = ""
@@ -435,6 +440,8 @@ def extract_items(
         "categories_parsed": categories_ok,
         "raw_items": raw_items,
         "raw_categories": raw_categories,
+        "truncated": truncated,
+        "max_new_tokens": max_new_tokens,
         "timings": timings,
     }
 
@@ -506,10 +513,19 @@ def generate_text_batch(
     max_new_tokens: int,
     max_pixels: int | None = None,
 ) -> list[str]:
-    """Generate the same focused prompt for several crops in one CUDA pass."""
+    """Generate the same focused prompt for several crops in one CUDA pass.
 
-    if len(images) == 1 or isinstance(model, LlamaServerModel):
-        return [generate_text(model, processor, prompt, image, max_new_tokens, max_pixels) for image in images]
+    On llama-server the crops go to its slots at the same time (at most
+    MAX_CONCURRENT_REQUESTS); the answers keep the order of ``images``.
+    """
+
+    if len(images) == 1:
+        return [generate_text(model, processor, prompt, images[0], max_new_tokens, max_pixels)]
+    if isinstance(model, LlamaServerModel):
+        workers = max(1, min(MAX_CONCURRENT_REQUESTS, len(images), model.slots))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(
+                lambda image: generate_text(model, processor, prompt, image, max_new_tokens, max_pixels), images))
     import torch
 
     with temporary_processor_max_pixels(processor, max_pixels):
@@ -684,8 +700,10 @@ def recover_nif_roles(
     selected: dict[str, str | None] = {"seller": None, "buyer": None}
     agreement = {"seller": 0, "buyer": 0}
     single_valid = {"seller": False, "buyer": False}
-    used_batching = False
-    for role in roles:
+    batching_used: dict[str, bool] = {}
+
+    def read_role(role: str) -> None:
+        # Each role writes only its own entries, so the roles can run at once.
         crop_names = role_crops[role]
         field = f"nif_{role}"
         evidence_field = f"{role}_evidence"
@@ -699,7 +717,7 @@ def recover_nif_roles(
                 max_new_tokens=max_new_tokens,
                 max_pixels=max_pixels,
             )
-            used_batching = used_batching or batched
+            batching_used[role] = batching_used.get(role, False) or batched
             for crop_name, raw in zip(names, raw_outputs):
                 values = parse_nif_output(raw)
                 evidence = values.get(evidence_field, "")
@@ -740,6 +758,15 @@ def recover_nif_roles(
             if selected[role] is not None:
                 agreement[role] = 1
                 single_valid[role] = True
+
+    if isinstance(model, LlamaServerModel) and len(roles) > 1:
+        # The seller and buyer re-reads are independent: both on the server's slots at once.
+        with ThreadPoolExecutor(max_workers=len(roles)) as pool:
+            list(pool.map(read_role, roles))
+    else:
+        for role in roles:
+            read_role(role)
+    used_batching = any(batching_used.values())
 
     buyer_consumer_final_agreement = consumer_final_agreement(candidates["buyer"])
     return {
@@ -1087,7 +1114,17 @@ def predict_invoice_image(
     iva_fallback_policy: str = "invalid",
     primary_max_pixels: int | None = None,
     fallback_max_pixels: int | None = None,
+    preprocessing: dict[str, Any] | None = None,
+    primary_raw: str | None = None,
 ) -> dict[str, Any]:
+    """Read the fields of one upright invoice photo, with the enabled re-reads.
+
+    ``preprocessing``: ``image`` was already prepared (``prepare_invoice_image``
+    with ``image_focus``) and this is its audit, so it is not cropped again.
+    ``primary_raw``: the main answer for this image and prompt, already
+    generated (the engine's orientation probe); only the re-reads run.
+    """
+
     if total_fallback_min_agreement < 1:
         raise ValueError("total_fallback_min_agreement must be at least 1")
     if iva_fallback_min_agreement < 1:
@@ -1141,14 +1178,20 @@ def predict_invoice_image(
             if company_lexicon is not None
             else cached_deployment_company_lexicon()
         )
-    working_image, preprocessing_audit = prepare_invoice_image(image, image_focus)
+    if preprocessing is not None:
+        working_image, preprocessing_audit = image, preprocessing
+    else:
+        working_image, preprocessing_audit = prepare_invoice_image(image, image_focus)
     prediction_started = time.perf_counter()
-    prompt = processor.apply_chat_template(
-        prompt_messages(prompt_version, include_iva_rows=iva_single_pass),
-        tokenize=False,
-        add_generation_prompt=True,
-    )
-    raw = generate_text(model, processor, prompt, working_image, max_new_tokens, primary_max_pixels)
+    if primary_raw is None:
+        prompt = processor.apply_chat_template(
+            prompt_messages(prompt_version, include_iva_rows=iva_single_pass),
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        raw = generate_text(model, processor, prompt, working_image, max_new_tokens, primary_max_pixels)
+    else:
+        raw = primary_raw
     timings: dict[str, float] = {
         "primary_seconds": time.perf_counter() - prediction_started,
         "iva_fallback_seconds": 0.0,
@@ -1596,6 +1639,9 @@ def predict_invoice_image(
         "resolution": resolution_audit,
         "hybrid_profile": hybrid_profile,
         "international_fallbacks_suppressed": international_fallbacks_suppressed,
+        # The main answer stopped at max_new_tokens: fields after the cut are empty.
+        "truncated": hit_token_limit(raw),
+        "primary_reused": primary_raw is not None,
         "timings": timings,
     }
 

@@ -124,10 +124,47 @@ def clean_description(text: str) -> str:
     return _TRAILING_NOISE.sub("", text).strip()
 
 
+def _truncated_items_object(text: str) -> Any:
+    """The complete lines of an items answer cut off mid-way (the token budget ran out).
+
+    ``{"items":[{...},{...},{"descr`` -> ``{"items":[{...},{...}]}``: closed
+    after the last complete line, trying the last few ``}`` from the end.
+    """
+
+    start = text.find("{")
+    if start < 0 or '"items"' not in text:
+        return None
+    ends = [index for index, char in enumerate(text) if char == "}" and index > start]
+    for end in reversed(ends[-8:]):
+        try:
+            value = json.loads(text[start : end + 1] + "]}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("items"), list):
+            return value
+    return None
+
+
+def items_token_budget(size: tuple[int, int], base: int = 1536, ceiling: int = 3584) -> int:
+    """The items answer's max_new_tokens for an upright receipt of this (width, height).
+
+    1536 tokens hold about 43 lines; a long receipt photographed whole is a
+    tall strip, so the budget grows with height / width beyond 2.5 (twice at
+    5, up to ``ceiling``). It is a cap, not a cost: a short answer stops at
+    its end whatever the budget, so only receipts that need it take longer.
+    """
+
+    width, height = size
+    aspect = height / max(1, width)
+    return int(min(ceiling, max(base, round(base * aspect / 2.5 / 64) * 64)))
+
+
 def parse_items_output(text: str) -> list[dict[str, str]]:
     """Return ``[{"description", "quantity", "amount"}]``; drops section headers and empty lines."""
 
     value = _json_object(text)
+    if value is None:
+        value = _truncated_items_object(text)
     rows = value.get("items") if isinstance(value, dict) else None
     if not isinstance(rows, list):
         return []

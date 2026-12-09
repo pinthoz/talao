@@ -185,7 +185,7 @@ def nif_crops(image: Image.Image) -> dict[str, Image.Image]:
         return image.crop((0, round(height * top), width, round(height * bottom)))
 
     return {
-        "full": image.copy(),
+        "full": image,  # the image itself: a re-read of it reuses its encoding
         "header": crop(0.0, 0.45),
         "upper": crop(0.0, 0.65),
         "customer": crop(0.45, 0.90),

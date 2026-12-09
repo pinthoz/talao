@@ -10,6 +10,7 @@ Models live in models/ (see README.md), or wherever TALAO_MODELS points.
 from __future__ import annotations
 
 import io
+import math
 import subprocess
 import sys
 import threading
@@ -47,6 +48,23 @@ CLASSIFIER_CONFIDENCE = 0.9
 # names outside the training lexicon (54 of 81, company 0.753 -> 0.790 on the
 # benchmark, but about 4.5 s more each time). talão favours speed.
 COMPANY_REREAD = os.environ.get("TALAO_COMPANY_REREAD", "conservative")
+# The fields' configuration (V21: prompt v3, receipt focus, single-pass VAT,
+# the tax ID re-read and the company re-read of COMPANY_REREAD). The
+# orientation probe reads with the same options, so its answer is reused.
+FIELD_OPTIONS: dict[str, Any] = dict(
+    max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
+    nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
+    invoice_fallback=False, company_fallback=True, company_fallback_policy=COMPANY_REREAD,
+    fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
+    hybrid_profile="manual", iva_fallback_policy="invalid",
+    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
+)
+# Larger photos are refused (memory: a 40 MP RGB image is 120 MB, and a
+# reading keeps a few). A larger JPEG is decoded at 1/2, 1/4 or 1/8 of its
+# size (PIL's draft, nearly free) as long as at least DECODED_PIXELS remain,
+# which keeps the smallest re-read crops above the model's pixel budget.
+MAX_IMAGE_PIXELS = 40_000_000
+DECODED_PIXELS = 12_000_000
 _TURNS = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
 
 
@@ -166,55 +184,84 @@ class Engine:
                 self._orientation = False
         return self._orientation or None
 
-    def _orient(self, llama_model: Any, processor: Any,
-                image: Image.Image) -> tuple[int, Image.Image, dict[str, Any]]:
-        """Turn the photo upright: EXIF, then the classifier, then the model if needed.
+    def _orient(self, llama_model: Any, processor: Any, taken: Image.Image) -> dict[str, Any]:
+        """Turn the photo upright (after EXIF): the classifier, then the model if needed.
+
+        Returns the turn, the upright photo focused on the receipt (cropped
+        once, here, for the fields, the items and every re-read), its focus
+        audit, the orientation audit and, when the model chose the turn, the
+        winner's main answer, which read_fields reuses.
 
         scripts/evaluate_orientation_classifier.py: on the manual photos the
         classifier found every landscape turn, and never turned an upright
         photo. Below CLASSIFIER_CONFIDENCE (about 7% of turned photos, where
         its only two synthetic errors were) a landscape photo falls back to the
-        model: the main reading of both turns, at once on the two server slots,
-        keeping the more plausible one, as predict_with_orientation does.
+        model: the main reading of both turns, at once on two server slots,
+        with the fields' own prompt and options, keeping the more plausible one.
         """
         from invoice_orientation import plausibility_score
+        from invoice_preprocessing import prepare_invoice_image
         from predict_qwen3_vl import predict_invoice_image
 
-        taken = ImageOps.exif_transpose(image).convert("RGB")
+        def upright(rotation: int, info: dict[str, Any], primary_raw: str | None = None,
+                    prepared: tuple[Image.Image, dict[str, Any]] | None = None) -> dict[str, Any]:
+            focused, focus = prepared or prepare_invoice_image(turn_ccw(taken, rotation), "receipt")
+            return {"rotation": rotation, "image": focused, "focus": focus, "info": info, "primary_raw": primary_raw}
+
         landscape = taken.width > taken.height
         classifier = self._classifier()
         answer = classifier.upright_turn(taken) if classifier else None
         if answer and (not landscape or answer["confidence"] >= CLASSIFIER_CONFIDENCE):
             rotation = answer["rotation_ccw"]
-            return rotation, turn_ccw(taken, rotation), {
-                "rotation_ccw": rotation, "method": "classifier" if rotation or landscape else "none",
-                "confidence": round(answer["confidence"], 3)}
+            return upright(rotation, {"rotation_ccw": rotation, "method": "classifier" if rotation or landscape else "none",
+                                      "confidence": round(answer["confidence"], 3)})
         if not landscape:
-            return 0, taken, {"rotation_ccw": 0, "method": "none"}
+            return upright(0, {"rotation_ccw": 0, "method": "none"})
 
-        def probe(rotation: int) -> tuple[int, int]:
+        def probe(rotation: int) -> tuple[int, int, tuple[Image.Image, dict[str, Any]], str]:
+            focused, focus = prepare_invoice_image(turn_ccw(taken, rotation), "receipt")
+            # Only the main reading: the re-reads run for the winner alone.
             result = predict_invoice_image(
-                llama_model, processor, turn_ccw(taken, rotation), max_new_tokens=256,
-                total_fallback=False, iva_fallback=False, iva_single_pass=False, nif_fallback=False,
-                seller_header_fallback=False, invoice_fallback=False, company_fallback=False,
-                postprocess=False, prompt_version="v3", image_focus="receipt", hybrid_profile="manual",
-                primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
+                llama_model, processor, focused, **{**FIELD_OPTIONS, "nif_fallback": False, "company_fallback": False},
+                preprocessing=focus,
             )
-            return rotation, plausibility_score(result.get("prediction") or {})
+            return rotation, plausibility_score(result.get("prediction") or {}), (focused, focus), result["raw_output"]
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            scores = list(pool.map(probe, (90, 270)))
-        rotation = max(scores, key=lambda item: item[1])[0]  # ties keep 90, as before
-        return rotation, turn_ccw(taken, rotation), {
+            probes = list(pool.map(probe, (90, 270)))
+        rotation, _, prepared, primary_raw = max(probes, key=lambda item: item[1])  # ties keep 90, as before
+        return upright(rotation, {
             "rotation_ccw": rotation, "method": "model",
             "classifier_confidence": round(answer["confidence"], 3) if answer else None,
-            "plausibility": {str(r): score for r, score in scores}}
+            "plausibility": {str(r): score for r, score, _, _ in probes}}, primary_raw, prepared)
+
+    @staticmethod
+    def _open_image(data: bytes) -> Image.Image:
+        """The photo, upright by its EXIF, in RGB, with as few full-size copies as possible."""
+        too_large = ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                             f"A imagem é grande demais (mais de {MAX_IMAGE_PIXELS // 1_000_000} megapíxeis); "
+                             "reduz-a e tenta de novo.", "too_large")
+        try:
+            handle = Image.open(io.BytesIO(data))  # reads the header only
+            width, height = handle.size
+            if handle.format == "JPEG" and width * height > DECODED_PIXELS:
+                scale = (DECODED_PIXELS / (width * height)) ** 0.5
+                handle.draft(handle.mode, (math.ceil(width * scale), math.ceil(height * scale)))
+            if handle.size[0] * handle.size[1] > MAX_IMAGE_PIXELS:
+                raise too_large
+            handle.load()
+        except Image.DecompressionBombError as error:
+            raise too_large from error
+        except (UnidentifiedImageError, OSError, ValueError) as error:
+            raise ApiError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Não consegui abrir esta imagem (usa JPG, PNG ou WebP).",
+                           "unsupported_image") from error
+        image = ImageOps.exif_transpose(handle, in_place=False) if handle.getexif().get(0x0112, 1) != 1 else handle
+        return image if image.mode == "RGB" else image.convert("RGB")
 
     def extract(self, data: bytes, with_items: bool) -> dict[str, Any]:
         from invoice_dates import normalize_date
         from invoice_nif_fallback import normalize_nif
-        from invoice_preprocessing import prepare_invoice_image
-        from invoice_items import items_total_check, receipt_category
+        from invoice_items import items_token_budget, items_total_check, receipt_category
         from predict_qwen3_vl import categorize_items, extract_items, predict_invoice_image
 
         with self._lock:
@@ -222,12 +269,7 @@ class Engine:
                 raise ApiError(HTTPStatus.CONFLICT, f"A trocar para {self._switching}; tenta daqui a pouco.", "switching_model")
             self._active += 1
         try:
-            try:  # the image first: a bad file is the caller's error, whatever the server's state
-                with Image.open(io.BytesIO(data)) as handle:
-                    handle.load()
-                    image = handle.copy()
-            except (UnidentifiedImageError, OSError) as error:
-                raise ApiError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Não consegui abrir esta imagem (usa JPG, PNG ou WebP).", "unsupported_image") from error
+            image = self._open_image(data)  # first: a bad file is the caller's error, whatever the server's state
             if not llama_server_available(self.server_url):
                 raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "O servidor do modelo não está a correr.", "model_server_down")
             model = model_by_file(llama_server_model_file(self.server_url))
@@ -235,27 +277,24 @@ class Engine:
                 raise ApiError(HTTPStatus.CONFLICT, "O servidor tem um modelo que esta app não conhece.", "unknown_model")
             llama_model, processor = self._runtime(model)
             started = time.perf_counter()
-            rotation, upright, orientation = self._orient(llama_model, processor, image)
+            oriented = self._orient(llama_model, processor, image)
+            del image  # the focused copy is all the reading needs
             orientation_seconds = time.perf_counter() - started
+            focused = oriented["image"]
+
             def read_fields() -> dict[str, Any]:
-                # The V21 configuration, on the chosen orientation; the company is
-                # re-read only when it came back empty or looks like an address
-                # (COMPANY_REREAD), which keeps most readings to one model pass.
-                return predict_invoice_image(
-                    llama_model, processor, upright,
-                    max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
-                    nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
-                    invoice_fallback=False, company_fallback=True, company_fallback_policy=COMPANY_REREAD,
-                    fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
-                    hybrid_profile="manual", iva_fallback_policy="invalid",
-                    primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
-                )
+                # The company is re-read only when it came back empty or looks
+                # like an address (COMPANY_REREAD), which keeps most readings
+                # to one model pass.
+                return predict_invoice_image(llama_model, processor, focused, **FIELD_OPTIONS,
+                                             preprocessing=oriented["focus"], primary_raw=oriented["primary_raw"])
 
             def read_items() -> dict[str, Any]:
                 # The purchased lines do not depend on the fields, so they are read
-                # at the same time, on the server's other slot.
-                return extract_items(llama_model, processor, prepare_invoice_image(upright, "receipt")[0],
-                                     categorize=False, max_pixels=MAX_PIXELS)
+                # at the same time, on another of the server's slots, from the same
+                # focused image (its encoding is shared with the fields' reading).
+                return extract_items(llama_model, processor, focused, categorize=False, max_pixels=MAX_PIXELS,
+                                     max_new_tokens=items_token_budget(focused.size))
 
             items = None
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -287,8 +326,11 @@ class Engine:
                 ],
                 "items_check": None if items is None else items["total_check"],
                 "receipt_category": None if items is None else items["receipt_category"].get("category", ""),
-                "rotation": rotation,
-                "orientation": orientation,
+                "rotation": oriented["rotation"],
+                "orientation": oriented["info"],
+                # An answer that hit its token budget: fields or lines after the cut are missing.
+                "truncated": {"fields": bool(result.get("truncated")),
+                              "items": None if items is None else bool(items.get("truncated"))},
                 "seconds": {"orientation": round(orientation_seconds, 1), "fields": round(fields_seconds, 1),
                             "total": round(time.perf_counter() - started, 1)},
             }
