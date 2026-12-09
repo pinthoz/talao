@@ -40,7 +40,6 @@ from llama_server_client import (  # noqa: E402
     llama_server_model_file,
 )
 
-BASE_MODEL = "Qwen/Qwen3-VL-4B-Instruct"
 MAX_PIXELS = 1003520
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # Below this, a landscape photo's turn is chosen by the invoice model instead.
@@ -54,11 +53,9 @@ COMPANY_REREAD = os.environ.get("TALAO_COMPANY_REREAD", "conservative")
 # the tax ID re-read and the company re-read of COMPANY_REREAD). The
 # orientation probe reads with the same options, so its answer is reused.
 FIELD_OPTIONS: dict[str, Any] = dict(
-    max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
-    nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
-    invoice_fallback=False, company_fallback=True, company_fallback_policy=COMPANY_REREAD,
-    fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
-    hybrid_profile="manual", iva_fallback_policy="invalid",
+    max_new_tokens=256, iva_single_pass=True, nif_fallback=True, nif_single_valid=True,
+    company_fallback=True, company_fallback_policy=COMPANY_REREAD, fallback_batch_size=2,
+    postprocess=False, prompt_version="v3", image_focus="receipt",
     primary_max_pixels=MAX_PIXELS, fallback_max_pixels=MAX_PIXELS,
 )
 # Larger photos are refused (memory: a 40 MP RGB image is 120 MB, and a
@@ -168,9 +165,7 @@ class Engine:
         with self._lock:
             if self._runtime_key != model["id"]:
                 self._model, self._processor = load_runtime(
-                    adapter=model["adapter_path"], base_model=BASE_MODEL,
-                    cache_dir=MODELS_DIR / "hf_cache", min_pixels=50176,
-                    max_pixels=MAX_PIXELS, precision="4bit", backend="llama-server",
+                    adapter=model["adapter_path"], min_pixels=50176, max_pixels=MAX_PIXELS,
                     server_url=self.server_url,
                 )
                 self._runtime_key = model["id"]

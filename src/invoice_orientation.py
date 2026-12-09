@@ -1,52 +1,19 @@
-"""Portrait normalization for invoice photographs at inference time.
+"""How plausible a reading of a photo is, to choose a landscape photo's turn.
 
-Training stores every manual photograph upright in portrait orientation (see
-scripts/build_qwen_v20_manual_dataset.py). Inference applies the same policy:
-EXIF orientation first, then a 90-degree turn for landscape photographs.
-
-A landscape photograph has two possible upright turns, and in the V20 manual
-catalog 9 of 21 landscape photos needed 270 degrees rather than 90. The
-direction is therefore chosen by running the model on both turns and keeping
-the prediction whose fields are most plausible. Portrait photographs cost a
-single model call, exactly as before.
+Training stores every manual photograph upright in portrait orientation, so a
+landscape photo must be turned 90 or 270 degrees (in the V20 manual catalog
+9 of 21 needed 270). When the orientation classifier is unsure, app/engine.py
+reads both turns and keeps the reading whose fields are most plausible: an
+upside-down or sideways photo yields empty or malformed fields.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
-
-from PIL import Image, ImageOps
+from typing import Any, Mapping
 
 from invoice_amounts import parse_amount
 from invoice_dates import is_valid_date
 from invoice_nif_fallback import normalize_nif
-
-
-ORIENTATION_MODES = ("portrait", "exif", "none")
-_TRANSPOSE = {90: Image.Transpose.ROTATE_90, 270: Image.Transpose.ROTATE_270}
-
-
-def orientation_candidates(image: Image.Image, mode: str = "portrait") -> list[tuple[int, Image.Image]]:
-    """Return ``(rotation_ccw, RGB image)`` candidates in preference order."""
-
-    if mode not in ORIENTATION_MODES:
-        raise ValueError(f"orientation mode must be one of {ORIENTATION_MODES}")
-    if mode == "none":
-        return [(0, image.convert("RGB"))]
-    upright = ImageOps.exif_transpose(image).convert("RGB")
-    if mode == "exif" or upright.width <= upright.height:
-        return [(0, upright)]
-    return [(rotation, upright.transpose(_TRANSPOSE[rotation])) for rotation in (90, 270)]
-
-
-def apply_rotation(image: Image.Image, rotation_ccw: int) -> Image.Image:
-    """Repeat the turn recorded in a prediction's ``orientation`` audit."""
-
-    if not rotation_ccw:
-        return image
-    if rotation_ccw not in _TRANSPOSE:
-        raise ValueError(f"Unsupported rotation: {rotation_ccw}")
-    return image.transpose(_TRANSPOSE[rotation_ccw])
 
 
 def plausibility_score(prediction: Mapping[str, Any]) -> int:
@@ -69,26 +36,3 @@ def plausibility_score(prediction: Mapping[str, Any]) -> int:
         if str(prediction.get(field) or "").strip():
             score += 1
     return score
-
-
-def predict_with_orientation(
-    predict: Callable[..., dict[str, Any]],
-    candidates: list[tuple[int, Image.Image]],
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """Run ``predict(image=..., **kwargs)`` per candidate and keep the most plausible."""
-
-    if not candidates:
-        raise ValueError("At least one orientation candidate is required")
-    scored = []
-    for rotation, image in candidates:
-        result = predict(image=image, **kwargs)
-        scored.append((plausibility_score(result.get("prediction") or {}), rotation, result))
-    # max() keeps the first candidate on ties, so 90 degrees wins an even score.
-    score, rotation, best = max(scored, key=lambda item: item[0])
-    best["orientation"] = {
-        "rotation_ccw": rotation,
-        "candidates": [{"rotation_ccw": r, "plausibility": s} for s, r, _ in scored],
-        "selected_plausibility": score,
-    }
-    return best

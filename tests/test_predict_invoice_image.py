@@ -75,11 +75,9 @@ def predict(model: FakeModel, lexicon: CompanyLexicon | None = None, registry: d
     """The engine's configuration (app/engine.py read_fields)."""
     return predict_invoice_image(
         model, FakeProcessor(), Image.new("RGB", (400, 800), "white"),
-        max_new_tokens=256, total_fallback=False, iva_fallback=False, iva_single_pass=True,
-        nif_fallback=True, nif_single_valid=True, seller_header_fallback=False,
-        invoice_fallback=False, company_fallback=True, company_fallback_policy="conservative",
+        max_new_tokens=256, iva_single_pass=True, nif_fallback=True, nif_single_valid=True,
+        company_fallback=True, company_fallback_policy="conservative",
         fallback_batch_size=2, postprocess=False, prompt_version="v3", image_focus="receipt",
-        hybrid_profile="manual", iva_fallback_policy="invalid",
         company_registry=registry if registry is not None else {},
         company_lexicon=lexicon or CompanyLexicon(companies=(), aliases={}),
     )
