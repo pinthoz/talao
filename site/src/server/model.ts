@@ -3,7 +3,7 @@
 // TALAO_REGISTER_KEY (or TALAO_API_KEY when that is not set); the site then calls
 // it with TALAO_API_KEY. Neither key reaches the browser.
 import { isIP } from "node:net";
-import type { ReadResult, ServerStatus } from "@/lib/types";
+import type { ModelInfo, ReadResult, ServerStatus } from "@/lib/types";
 import { query } from "./db";
 import { HttpError } from "./http";
 
@@ -65,6 +65,12 @@ export async function registerModelUrl(origin: string): Promise<void> {
   cachedUrl = { url: origin, at: Date.now() };
 }
 
+/** The page translates this text (lib/i18n); keep the two the same. */
+const TOO_SLOW = "O modelo demorou demasiado a responder.";
+
+/** AbortSignal.timeout's error: the computer answered too late, it is not off. */
+const timedOut = (error: unknown) => (error as { name?: unknown } | null)?.name === "TimeoutError";
+
 async function call(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
   const base = await modelUrl();
   if (!base) throw new HttpError(503, PC_OFF);
@@ -75,28 +81,54 @@ async function call(path: string, init: RequestInit = {}, timeoutMs = 5000): Pro
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
-  } catch {
+  } catch (error) {
+    if (timedOut(error)) throw new HttpError(504, TOO_SLOW);
     throw new HttpError(503, PC_OFF);
   }
 }
 
 interface Health { model_server: "up" | "down"; served_model: string | null; switching: boolean }
-interface Models { served: string | null; models: { id: string; name: string; note: string; available: boolean }[] }
+interface Models { served: string | null; models: ModelInfo[] }
 
-/** What the header's model button shows. `reachable` is false when the computer is off. */
+// The models the computer offers change only when it is set up again: asked for
+// at most every 10 minutes, or when it serves one that is not in the list.
+const MODELS_TTL_MS = 10 * 60_000;
+let cachedModels: { base: string; at: number; models: ModelInfo[] } | null = null;
+
+async function modelList(served: string | null): Promise<ModelInfo[]> {
+  const base = await modelUrl();
+  const known = cachedModels?.base === base ? cachedModels : null;
+  if (known && Date.now() - known.at < MODELS_TTL_MS && (!served || known.models.some((model) => model.id === served))) {
+    return known.models;
+  }
+  try {
+    const response = await call("/v1/models", {}, 2500);
+    if (!response.ok) return known?.models ?? [];
+    const { models } = (await response.json()) as Models;
+    cachedModels = { base, at: Date.now(), models: models.map(({ id, name, note, available }) => ({ id, name, note, available })) };
+    return cachedModels.models;
+  } catch {
+    return known?.models ?? [];
+  }
+}
+
+/**
+ * What the header's model button shows. `reachable` is false when the computer is
+ * off. The pages ask every few seconds, so this is one short /v1/health call (the
+ * address and the list of models are cached).
+ */
 export async function status(): Promise<ServerStatus> {
   const off: ServerStatus = { server_running: false, served: null, switching: null, busy: false, models: [], can_switch: false, reachable: false };
   try {
-    const [health, models] = await Promise.all([call("/v1/health", {}, 4000), call("/v1/models", {}, 4000)]);
+    const health = await call("/v1/health", {}, 2500);
     if (!health.ok) return off;
     const h = (await health.json()) as Health;
-    const m = models.ok ? ((await models.json()) as Models) : { served: h.served_model, models: [] };
     return {
       server_running: h.model_server === "up",
       served: h.served_model,
       switching: h.switching ? "outro modelo" : null,
       busy: false,
-      models: m.models.map(({ id, name, note, available }) => ({ id, name, note, available })),
+      models: await modelList(h.served_model),
       can_switch: false,
       reachable: true,
     };
@@ -149,11 +181,23 @@ const MODEL_ERRORS: Record<string, [number, string]> = {
   unauthorized: [502, "O computador recusou a chave da API (TALAO_API_KEY diferente nos dois lados)."],
 };
 
-export async function extract(image: ArrayBuffer, contentType: string, items: boolean): Promise<ReadResult> {
+/**
+ * Reads an invoice on the model's computer. `deadline` (ms since epoch) is when
+ * the route must have answered (its maxDuration): the wait for the model ends a
+ * little before it, so a slow reading is a 504 with a message, not a function
+ * killed mid-request.
+ */
+export async function extract(image: ArrayBuffer, contentType: string, items: boolean, deadline: number): Promise<ReadResult> {
+  const timeoutMs = Math.min(55_000, deadline - Date.now() - 2_000);
+  if (timeoutMs < 1_000) throw new HttpError(504, TOO_SLOW);
   const response = await call(`/v1/extract?items=${items ? "true" : "false"}`, {
     method: "POST", headers: { "Content-Type": contentType || "application/octet-stream" }, body: image,
-  }, 55_000);
-  const payload = await response.json().catch(() => null) as (PublicInvoice & { error?: { code?: string } }) | null;
+  }, timeoutMs);
+  // The same timeout covers the answer's body.
+  const payload = await response.json().catch((error: unknown) => {
+    if (timedOut(error)) throw new HttpError(504, TOO_SLOW);
+    return null;
+  }) as (PublicInvoice & { error?: { code?: string } }) | null;
   if (!response.ok || !payload) {
     const [status, message] = MODEL_ERRORS[payload?.error?.code ?? ""] ?? [502, "O computador do modelo respondeu com um erro."];
     throw new HttpError(status, message);
