@@ -41,11 +41,39 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.get("a"))
         self.assertFalse(self.store.delete("a"))
 
+    def test_lists_and_exports_carry_no_thumbnails(self):
+        photo = base64.b64encode(b"\xff\xd8jpeg").decode()
+        self.store.save(reading("a", "café", "2,90", photo_base64=photo))
+        self.store.save({**reading("b", "bp", "50,00"), "thumb": ""})
+        rows = {r["id"]: r for r in self.store.search()["readings"]}
+        self.assertEqual(rows["a"]["thumb"], "")
+        self.assertTrue(rows["a"]["has_thumb"])
+        self.assertTrue(rows["a"]["has_photo"])
+        self.assertFalse(rows["b"]["has_thumb"])
+        self.assertFalse(rows["b"]["has_photo"])
+        self.assertEqual(self.store.get("a")["thumb"], "data:image/jpeg;base64,AAAA")  # one reading has it
+        self.assertEqual(self.store.thumb("a"), "data:image/jpeg;base64,AAAA")
+        self.assertIsNone(self.store.thumb("b"))
+        for row in self.store.all():
+            self.assertNotIn("thumb", row)
+            self.assertNotIn("photo_base64", row)
+
+    def test_all_is_one_stable_order(self):
+        for index in range(7):  # the same date and the same time: the id decides
+            self.store.save({**reading(f"r{index}", "loja", "1,00"), "when": "2026-12-01T10:00:00Z"})
+        self.assertEqual([r["id"] for r in self.store.all(order="asc")], [f"r{i}" for i in range(7)])
+        pages = [r["id"] for offset in range(0, 7, 3) for r in self.store.search(limit=3, offset=offset)["readings"]]
+        self.assertEqual(pages, [f"r{i}" for i in reversed(range(7))])
+
     def test_rejects_readings_without_id_or_fields(self):
         with self.assertRaises(StoreError):
             self.store.save({"fields": {}})
         with self.assertRaises(StoreError):
             self.store.save({"id": "x"})
+        with self.assertRaises(StoreError):
+            self.store.save({**reading("x", "a", "1,00"), "model": "v21"})
+        with self.assertRaises(StoreError):
+            self.store.save({**reading("x", "a", "1,00"), "receipt_category": ["casa"]})
 
     def test_search_filters_and_sorts(self):
         self.store.save(reading("a", "café central", "2,90", date="2026-10-05", category="restauração"))
