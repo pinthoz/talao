@@ -1,25 +1,68 @@
 // The model runs on a computer (the talão app, `scripts/tunnel.ps1`), reached
-// through a tunnel. That computer registers its current address here; the key
-// (TALAO_API_KEY) is shared between the two and never reaches the browser.
+// through a tunnel. That computer registers its current address here, with
+// TALAO_REGISTER_KEY (or TALAO_API_KEY when that is not set); the site then calls
+// it with TALAO_API_KEY. Neither key reaches the browser.
+import { isIP } from "node:net";
 import type { ReadResult, ServerStatus } from "@/lib/types";
 import { query } from "./db";
 import { HttpError } from "./http";
 
 const PC_OFF = "O computador com o modelo não está ligado. Liga-o e corre .\\scripts\\tunnel.ps1.";
 
+/** The key the site sends to the model's computer. */
 export function apiKey(): string {
   return process.env.TALAO_API_KEY ?? "";
 }
 
-export async function modelUrl(): Promise<string> {
-  const rows = await query<{ url: string }>("SELECT url FROM model_endpoint WHERE id = 1");
-  return (rows[0]?.url || process.env.TALAO_MODEL_URL || "").replace(/\/+$/, "");
+/** The key that may register the tunnel's address: TALAO_REGISTER_KEY, else TALAO_API_KEY. */
+export function registerKey(): string {
+  return process.env.TALAO_REGISTER_KEY || apiKey();
 }
 
-export async function registerModelUrl(url: string): Promise<void> {
+/** Hosts a registered address may have (TALAO_MODEL_HOSTS, comma-separated; "*.x" is any name under x). */
+function allowedHosts(): string[] {
+  return (process.env.TALAO_MODEL_HOSTS || "*.trycloudflare.com")
+    .split(",").map((host) => host.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+}
+
+/**
+ * The origin of a tunnel address the site may send photos (and TALAO_API_KEY) to,
+ * or null: https on the default port, a DNS name (no IP address, localhost or
+ * local network name) that TALAO_MODEL_HOSTS allows.
+ */
+export function tunnelOrigin(text: string): string | null {
+  let url: URL;
+  try { url = new URL(text); } catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.startsWith("[") || isIP(host) || !host.includes(".")) return null;
+  if (host === "localhost" || /\.(localhost|local|localdomain|internal|intranet|lan|home|corp|home\.arpa)$/.test(host)) return null;
+  const allowed = allowedHosts().some((pattern) =>
+    pattern.startsWith("*.") ? host.endsWith(pattern.slice(1)) : host === pattern);
+  return allowed ? `https://${host}` : null;
+}
+
+// The address, kept for 30 s per server instance: /api/status is polled.
+const URL_TTL_MS = 30_000;
+let cachedUrl: { url: string; at: number } | null = null;
+
+export async function modelUrl(): Promise<string> {
+  if (cachedUrl && Date.now() - cachedUrl.at < URL_TTL_MS) return cachedUrl.url;
+  const rows = await query<{ url: string }>("SELECT url FROM model_endpoint WHERE id = 1");
+  // A registered address is checked again here: one saved before these checks
+  // existed, or under other TALAO_MODEL_HOSTS, is not used.
+  const registered = rows[0]?.url ? tunnelOrigin(rows[0].url) : null;
+  const url = (registered || process.env.TALAO_MODEL_URL || "").replace(/\/+$/, "");
+  cachedUrl = { url, at: Date.now() };
+  return url;
+}
+
+/** `origin` must come from tunnelOrigin. */
+export async function registerModelUrl(origin: string): Promise<void> {
   await query(
     `INSERT INTO model_endpoint (id, url, updated_at) VALUES (1, $1, now())
-     ON CONFLICT (id) DO UPDATE SET url = EXCLUDED.url, updated_at = now()`, [url]);
+     ON CONFLICT (id) DO UPDATE SET url = EXCLUDED.url, updated_at = now()`, [origin]);
+  cachedUrl = { url: origin, at: Date.now() };
 }
 
 async function call(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
