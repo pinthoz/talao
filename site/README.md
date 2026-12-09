@@ -43,6 +43,9 @@ photo and export belongs to one account; no account sees another's.
    - `BETTER_AUTH_URL` (the site's address, e.g. `https://talao.vercel.app`)
    - `TALAO_ALLOWED_EMAILS`
    - `TALAO_API_KEY`
+   - optional: `TALAO_REGISTER_KEY`, `TALAO_MODEL_HOSTS`, `TALAO_MODEL_URL`,
+     `TALAO_USER_QUOTA_MB` (see [Tunnel registration](#tunnel-registration) and
+     [Limits](#limits))
 5. **The model.** On the computer with the model, install cloudflared once
    (`winget install --id Cloudflare.cloudflared`). Start llama-server (pick a model in
    the local page, `.\scripts\start.ps1`), then:
@@ -54,13 +57,52 @@ photo and export belongs to one account; no account sees another's.
    start, and the script registers the new one with the site each time.
 6. Open the site, choose **criar conta** with an allowed email, and read an invoice.
 
+## Updating
+
+`npm run db:migrate` is safe to run again, and a new version may need it. **Run it
+against the production database before deploying a version that changes
+`scripts/migrate.mts`**, then deploy straight away. This one does:
+
+- adds `readings.hidden` (the repeated-invoice flag, kept up to date on every
+  save and delete), fills it with the same rules as before, indexes it with the
+  user and date, and drops the `unique_ids` / `unique_photos` views it replaces.
+  Between the migration and the deploy, the old version's history and totals fail
+  (the views are gone), so keep that gap short;
+- creates better-auth's `rateLimit` table (sign-in and sign-up limits are now
+  counted in Postgres, not in each server instance's memory).
+
+## Tunnel registration
+
+`scripts/tunnel.ps1` registers the quick tunnel's address with
+`POST /api/model/register`, and the site then sends every photo there with
+`TALAO_API_KEY`. So that a leaked key cannot send everyone's photos elsewhere:
+
+- `TALAO_REGISTER_KEY` (optional) is the only key that can register an address.
+  Unset, `TALAO_API_KEY` registers too, as before. When you set it, give the same
+  value to `tunnel.ps1` (it sends it when it has one).
+- `TALAO_MODEL_HOSTS` lists the hosts an address may have, comma-separated, with
+  `*.` for any name under a domain. Default: `*.trycloudflare.com`. Only https on
+  the default port is taken; IP addresses, `localhost` and local network names are
+  refused. An address stored earlier that fails these checks is ignored.
+- `TALAO_MODEL_URL` (a named tunnel of yours, or `http://127.0.0.1:8791` in
+  development) is not checked; a registered address still wins over it.
+
 ## Limits
 
 - Vercel takes requests up to 4.5 MB. The page re-encodes larger photos as JPEG, at
   most 2560 px, before sending them.
-- A reading has 60 s (`maxDuration`); readings take 5–25 s.
+- A reading has 60 s (`maxDuration`); readings take 5–25 s. The site waits for the
+  model at most 55 s (and stops 2 s before the 60 s run out), then answers 504
+  "O modelo demorou demasiado a responder."
 - Photos are kept in Postgres, at about 300 KB each. Neon's free 0.5 GB holds about
   1500 readings.
+- Each account has `TALAO_USER_QUOTA_MB` (default 200 MB) for its readings, photos
+  and thumbnails; past it, saving a new photo answers 413. A saved photo must be a
+  JPEG, a thumbnail a JPEG, PNG or WebP data URL of at most 100 KB.
+- History lists carry no thumbnails (`has_thumb`, then
+  `GET /api/readings/{id}/thumb`), and the CSV and JSON exports are streamed without
+  thumbnails or photos, so neither runs into Vercel's 4.5 MB answer limit.
+- Saving a reading needs `Content-Type: application/json` (the pages send it).
 - Quick tunnels (`trycloudflare.com`) have no uptime guarantee. For a fixed address,
   use a named Cloudflare tunnel on your own domain and set `TALAO_MODEL_URL`.
 - The site reads invoices only while that computer is on, with `tunnel.ps1` running.
