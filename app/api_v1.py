@@ -18,7 +18,10 @@ callers need not parse Portuguese amounts. Errors are JSON:
 TALAO_API_KEY (optional) makes /v1/extract and /v1/models require
 "Authorization: Bearer <key>" or "X-API-Key: <key>". TALAO_CORS_ORIGINS
 ("https://app.example,http://localhost:3000", or "*") lets web pages on other
-origins call the API from the browser.
+origins call the API (/v1 only) from the browser.
+
+At most TALAO_MAX_READINGS (12) readings run or wait at once; more get 503
+"busy". A model server that does not answer is 503 "model_server_down".
 
 This module holds the request parsing, the response models and the response
 shaping; server.py wires them into FastAPI. No model code, so it is tested
@@ -31,6 +34,7 @@ import binascii
 import hmac
 import json
 import os
+from email.errors import MessageError
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http import HTTPStatus
@@ -57,7 +61,7 @@ ERRORS = {
                                                           "(scripts/start_llama_server.ps1) or pick a model in the app."),
     "unknown_model": (HTTPStatus.CONFLICT, "llama-server is serving a model this app does not know."),
     "switching_model": (HTTPStatus.SERVICE_UNAVAILABLE, "The app is switching models; try again in a minute."),
-    "busy": (HTTPStatus.CONFLICT, "Wait for the reading in progress to finish."),
+    "busy": (HTTPStatus.SERVICE_UNAVAILABLE, "Too many readings at once; try again in a moment."),
     "model_start_failed": (HTTPStatus.GATEWAY_TIMEOUT, "llama-server did not start."),
     "internal": (HTTPStatus.INTERNAL_SERVER_ERROR, "The invoice could not be read."),
 }
@@ -109,20 +113,23 @@ def parse_extract_request(path: str, headers: Mapping[str, str], body: bytes) ->
     options: dict[str, Any] = dict(query)
     image = b""
     if media == "multipart/form-data":
-        message = BytesParser(policy=email_policy).parsebytes(
-            b"Content-Type: " + content_type.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
-        if not message.is_multipart():
-            raise RequestError("bad_request", "The multipart body could not be read.")
-        for part in message.iter_parts():
-            name = part.get_param("name", header="content-disposition")
-            if name in ("image", "file") and not image:
-                image = part.get_payload(decode=True) or b""
-            elif name:
-                options[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        try:
+            message = BytesParser(policy=email_policy).parsebytes(
+                b"Content-Type: " + content_type.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+            if not message.is_multipart():
+                raise RequestError("bad_request", "The multipart body could not be read.")
+            for part in message.iter_parts():
+                name = part.get_param("name", header="content-disposition")
+                if name in ("image", "file") and not image:
+                    image = part.get_payload(decode=True) or b""
+                elif name:
+                    options[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        except (ValueError, LookupError, MessageError) as error:  # a malformed form is the caller's error
+            raise RequestError("bad_request", "The multipart body could not be read.") from error
     elif media == "application/json":
         try:
             payload = json.loads(body or b"{}")
-        except json.JSONDecodeError as error:
+        except ValueError as error:  # also bytes that are not UTF-8
             raise RequestError("bad_request", "The JSON body could not be read.") from error
         if not isinstance(payload, dict):
             raise RequestError("bad_request", "The JSON body must be an object.")
