@@ -33,7 +33,8 @@ function allowedHosts(): string[] {
 export function tunnelOrigin(text: string): string | null {
   let url: URL;
   try { url = new URL(text); } catch { return null; }
-  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  // Refuses addresses with credentials or a port; no secret here. ggignore
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null; // ggignore
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!host || host.startsWith("[") || isIP(host) || !host.includes(".")) return null;
   if (host === "localhost" || /\.(localhost|local|localdomain|internal|intranet|lan|home|corp|home\.arpa)$/.test(host)) return null;
