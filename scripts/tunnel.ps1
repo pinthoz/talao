@@ -1,18 +1,26 @@
 # Connect this computer's model to the site (site/, on Vercel).
 #
-#     .\scripts\tunnel.ps1 -Site https://<your-site>.vercel.app -ApiKey <TALAO_API_KEY>
+#     $env:TALAO_API_KEY = "<the site's TALAO_API_KEY>"   # or leave it unset and type it when asked
+#     .\scripts\tunnel.ps1 -Site https://<your-site>.vercel.app
 #     .\scripts\tunnel.ps1            # later: the site and key are remembered in data\site.json
 #
 # Starts a second talão on port 8791 that serves only the API (/v1, with the key; no
-# page, no history), opens a Cloudflare quick tunnel to it, and tells the site the
-# tunnel's address. The address changes every time, so the site is told every time.
-# Leave this window open; Ctrl+C disconnects. llama-server must be running (pick a
-# model in the local page, http://127.0.0.1:8790, or scripts\start_llama_server.ps1).
+# page, no history, and it never starts or switches a model), opens a Cloudflare
+# quick tunnel to it, and tells the site the tunnel's address. The address changes
+# every time, so the site is told every time. Leave this window open; Ctrl+C
+# disconnects. llama-server must be running (pick a model in the local page,
+# http://127.0.0.1:8790, or scripts\start_llama_server.ps1).
+#
+# The key: $env:TALAO_API_KEY, else the one remembered in data\site.json (encrypted
+# for this Windows user), else it is asked for. -ApiKey still works but lands in the
+# shell's history; avoid it. $env:TALAO_REGISTER_KEY (optional) is a separate key for
+# telling the site the tunnel's address (the site's TALAO_REGISTER_KEY); without it
+# the API key is used for that too.
 #
 # Needs cloudflared: winget install --id Cloudflare.cloudflared
 param(
     [string]$Site = "",
-    # The same value as TALAO_API_KEY in the site's environment variables.
+    # Deprecated: kept in PowerShell's history. Use $env:TALAO_API_KEY or the prompt.
     [string]$ApiKey = "",
     [int]$Port = 8791,
     [string]$Python = ""
@@ -21,17 +29,38 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Saved = Join-Path $Root "data\site.json"  # data\ is not committed
 
-if ((-not $Site -or -not $ApiKey) -and (Test-Path -LiteralPath $Saved)) {
+function ConvertTo-Plain([System.Security.SecureString]$Secure) {
+    return [System.Net.NetworkCredential]::new("", $Secure).Password
+}
+
+if ($ApiKey) {
+    Write-Warning "-ApiKey is kept in PowerShell's history (PSReadLine). Next time set `$env:TALAO_API_KEY or let the script ask."
+} elseif ($env:TALAO_API_KEY) {
+    $ApiKey = $env:TALAO_API_KEY
+}
+$remembered = $null
+if (Test-Path -LiteralPath $Saved) {
     $remembered = Get-Content -LiteralPath $Saved -Raw | ConvertFrom-Json
     if (-not $Site) { $Site = $remembered.site }
-    if (-not $ApiKey) { $ApiKey = $remembered.api_key }
+    if (-not $ApiKey -and $remembered.api_key_protected) {
+        try { $ApiKey = ConvertTo-Plain (ConvertTo-SecureString $remembered.api_key_protected) }
+        catch { Write-Warning "The remembered key could not be read (another Windows user?); type it again." }
+    }
+    if (-not $ApiKey -and $remembered.api_key) { $ApiKey = $remembered.api_key }  # saved by an older version
 }
-if (-not $Site -or -not $ApiKey) {
-    throw "Usage: .\scripts\tunnel.ps1 -Site https://<your-site> -ApiKey <the site's TALAO_API_KEY>"
+if (-not $Site) {
+    throw "Usage: .\scripts\tunnel.ps1 -Site https://<your-site>  (with `$env:TALAO_API_KEY set, or type the key when asked)"
 }
+if (-not $ApiKey) {
+    $ApiKey = ConvertTo-Plain (Read-Host "The site's TALAO_API_KEY" -AsSecureString)
+    if (-not $ApiKey) { throw "No API key: set `$env:TALAO_API_KEY or type it when asked." }
+}
+$RegisterKey = if ($env:TALAO_REGISTER_KEY) { $env:TALAO_REGISTER_KEY } else { $ApiKey }
 $Site = $Site.TrimEnd("/")
 New-Item -ItemType Directory -Force -Path (Split-Path $Saved) | Out-Null
-[ordered]@{ site = $Site; api_key = $ApiKey } | ConvertTo-Json | Set-Content -LiteralPath $Saved -Encoding utf8
+# The key is kept encrypted for this Windows user (DPAPI), never in plain text.
+$protected = ConvertFrom-SecureString (ConvertTo-SecureString $ApiKey -AsPlainText -Force)
+[ordered]@{ site = $Site; api_key_protected = $protected } | ConvertTo-Json | Set-Content -LiteralPath $Saved -Encoding utf8
 
 $Cloudflared = (Get-Command cloudflared -ErrorAction SilentlyContinue).Source
 if (-not $Cloudflared) { throw "cloudflared is not installed. Install it with: winget install --id Cloudflare.cloudflared (then open a new window)" }
@@ -45,10 +74,12 @@ function Test-Health {
 $app = $null
 $tunnel = $null
 try {
+    # The child process reads the key from its environment, not its command line.
     $env:TALAO_API_KEY = $ApiKey
     $env:PYTHONIOENCODING = "utf-8"
     Write-Host "Starting the API (only /v1) on port $Port..."
-    $app = Start-Process -FilePath $Python -ArgumentList @("app\server.py", "--port", "$Port", "--api-only") `
+    # --model none: the main app (port 8790) owns llama-server; this one never starts or switches it.
+    $app = Start-Process -FilePath $Python -ArgumentList @("app\server.py", "--port", "$Port", "--api-only", "--model", "none") `
         -WorkingDirectory $Root -NoNewWindow -PassThru
     $deadline = (Get-Date).AddSeconds(60)
     while (-not (Test-Health)) {
@@ -83,7 +114,7 @@ try {
         for ($try = 1; $try -le 5 -and -not $registered; $try++) {
             try {
                 Invoke-RestMethod -Method Post -Uri "$Site/api/model/register" -TimeoutSec 20 `
-                    -Headers @{ Authorization = "Bearer $ApiKey" } -ContentType "application/json" `
+                    -Headers @{ Authorization = "Bearer $RegisterKey" } -ContentType "application/json" `
                     -Body (@{ url = $url } | ConvertTo-Json) | Out-Null
                 $registered = $true
             } catch {
@@ -91,7 +122,10 @@ try {
                 Start-Sleep -Seconds (3 * $try)
             }
         }
-        if (-not $registered) { throw "Could not tell $Site where the model is. Is TALAO_API_KEY the same on both sides?" }
+        if (-not $registered) {
+            $which = if ($env:TALAO_REGISTER_KEY) { "TALAO_REGISTER_KEY" } else { "TALAO_API_KEY" }
+            throw "Could not tell $Site where the model is. Is $which the same on both sides?"
+        }
         Write-Host ""
         Write-Host "Connected: $Site reads invoices on this computer (through $url)."
         Write-Host "Leave this window open; Ctrl+C disconnects."

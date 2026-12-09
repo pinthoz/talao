@@ -16,18 +16,22 @@ Copy this one file into your project; it needs nothing else.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import mimetypes
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, BinaryIO, Union
 
 ImageInput = Union[str, Path, bytes, BinaryIO]
+_TIMEOUTS = (TimeoutError, socket.timeout)
 
 
 class TalaoError(RuntimeError):
-    """An error answered by the API: .code is stable (e.g. "model_server_down")."""
+    """An error answered by the API: .code is stable (e.g. "model_server_down", "busy").
+    When the app could not be reached, .status is 0 and .code "connection_error" or "timeout"."""
 
     def __init__(self, status: int, code: str, message: str):
         super().__init__(f"{status} {code}: {message}")
@@ -51,13 +55,31 @@ class Talao:
         request = urllib.request.Request(self.url + path, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read())
+                body = response.read()
         except urllib.error.HTTPError as error:
-            try:
-                detail = json.loads(error.read())["error"]
-                raise TalaoError(error.code, detail.get("code", "error"), detail.get("message", "")) from None
-            except (ValueError, KeyError, TypeError):
-                raise TalaoError(error.code, "http_error", str(error)) from None
+            raise self._http_error(error) from None
+        except (OSError, http.client.HTTPException) as error:  # URLError, timeouts, a dropped connection
+            # The app is not running, the address is wrong, or the reading took longer than the timeout.
+            reason = getattr(error, "reason", error)
+            code = "timeout" if isinstance(reason, _TIMEOUTS) or isinstance(error, _TIMEOUTS) else "connection_error"
+            raise TalaoError(0, code, f"Could not reach {self.url}: {reason or type(reason).__name__}") from error
+        try:
+            return json.loads(body)
+        except ValueError as error:
+            raise TalaoError(200, "bad_response", "The answer was not JSON.") from error
+
+    @staticmethod
+    def _http_error(error: urllib.error.HTTPError) -> TalaoError:
+        try:
+            payload = json.loads(error.read())
+        except (ValueError, OSError, http.client.HTTPException):
+            payload = None
+        detail = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(detail, dict):  # {"error": {"code", "message"}}: the API's errors
+            return TalaoError(error.code, str(detail.get("code") or "error"), str(detail.get("message") or ""))
+        if isinstance(detail, str):  # {"error": "..."}: the page's own routes
+            return TalaoError(error.code, "http_error", detail)
+        return TalaoError(error.code, "http_error", str(error.reason or error))
 
     def health(self) -> dict[str, Any]:
         """{"status": "ok", "model_server": "up"|"down", "served_model": "v21", ...}"""

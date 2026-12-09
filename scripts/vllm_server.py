@@ -3,6 +3,8 @@
 The app talks to llama-server through /health, /props and /completion; this
 answers the same three routes, so the app works unchanged while vLLM decodes.
 Start it instead of llama-server, on the same port (WSL2 forwards it to Windows).
+Like llama-server it has no authentication, so it listens on 127.0.0.1 only;
+--host 0.0.0.0 opens it to the network (only on a network you trust).
 
 Measured on an RTX 2060 (6 GB, Windows + WSL2), V23b2, 16 photos with items:
 vLLM 4-bit (GPTQ W4A16) 7.5 s/photo one by one and 5.4 s/photo four at a time,
@@ -27,7 +29,9 @@ and --gpu-memory below the free memory (Windows keeps ~1 GB of the GPU).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
+import binascii
 import io
 import time
 import uuid
@@ -48,7 +52,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="Folder of the (quantized) Hugging Face model")
     parser.add_argument("--name", required=True,
                         help="File name reported in /props; the app picks the model by it (e.g. v23b2-q6_k.gguf)")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="127.0.0.1 (this computer, and Windows through WSL2's localhost forwarding); "
+                             "0.0.0.0 opens it to the network, with no authentication")
     parser.add_argument("--port", type=int, default=8089)
     parser.add_argument("--slots", type=int, default=4, help="Requests decoded at the same time")
     parser.add_argument("--max-model-len", type=int, default=4096)
@@ -82,6 +88,12 @@ def build_engine(args: argparse.Namespace) -> AsyncLLMEngine:
     return AsyncLLMEngine.from_engine_args(engine_args)
 
 
+def decode_image(data: str) -> Image.Image:
+    """Base64 -> RGB image; slow for a large photo, so it runs in a worker thread."""
+    with Image.open(io.BytesIO(base64.b64decode(data))) as image:
+        return image.convert("RGB")
+
+
 def create_app(args: argparse.Namespace) -> FastAPI:
     app = FastAPI(title="vLLM as llama-server")
     state: dict[str, Any] = {"engine": None}
@@ -110,11 +122,14 @@ def create_app(args: argparse.Namespace) -> FastAPI:
         request: dict[str, Any]
         if isinstance(prompt, dict):  # text with one image, as LlamaServerModel.generate sends it
             text = prompt["prompt_string"].replace(MEDIA_MARKER, IMAGE_PLACEHOLDER)
-            images = [Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
-                      for data in prompt.get("multimodal_data", [])]
-            if len(images) != 1 or text.count(IMAGE_PLACEHOLDER) != 1:
+            encoded = prompt.get("multimodal_data", [])
+            if len(encoded) != 1 or text.count(IMAGE_PLACEHOLDER) != 1:
                 raise HTTPException(400, "expected one image and one media marker")
-            request = {"prompt": text, "multi_modal_data": {"image": images[0]}}
+            try:  # off the event loop: the other requests keep streaming meanwhile
+                image = await asyncio.to_thread(decode_image, encoded[0])
+            except (binascii.Error, ValueError, OSError, Image.DecompressionBombError) as error:
+                raise HTTPException(400, f"the image could not be read: {error}") from error
+            request = {"prompt": text, "multi_modal_data": {"image": image}}
         elif isinstance(prompt, str):
             request = {"prompt": prompt}
         else:

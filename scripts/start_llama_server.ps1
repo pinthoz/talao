@@ -1,11 +1,14 @@
-# Serve a talão GGUF model with llama.cpp on port 8089. The app starts it by
-# itself when you pick a model; run it by hand to start with another one:
+# Serve a talão GGUF model with llama.cpp on 127.0.0.1, port 8089 (-Port to change
+# it). The app starts it by itself when you pick a model; run it by hand to start
+# with another one:
 #   .\scripts\start_llama_server.ps1 -Model models\v23b2\v23b2-q6_k.gguf -Mmproj models\v23b2\v23b2-mmproj-f16.gguf
+#   .\scripts\start_llama_server.ps1 -Port 8090   # then start the app with --llama-server-url http://127.0.0.1:8090
 # Keep this window open; close it (or Ctrl+C) to free the GPU.
 param(
     [string]$Model = "models\v21\v21-q6_k.gguf",
     [string]$Mmproj = "models\v21\v21-mmproj-f16.gguf",
-    [int]$Port = 8089,
+    # The port llama-server listens on; the app's --llama-server-url must match.
+    [ValidateRange(1, 65535)][int]$Port = 8089,
     # Requests decoded at the same time (generation is limited by memory
     # bandwidth, not compute). A reading uses two (fields and items), so 4 lets
     # the batch read two photos at once. V23b2 Q6 on an RTX 2060, 16 photos with
