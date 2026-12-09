@@ -65,7 +65,20 @@ async function refreshHidden(run: Query, userId: string): Promise<void> {
 }
 
 // -- writing -------------------------------------------------------------------------
-type Incoming = Partial<Reading> & { photo_base64?: string; [key: string]: unknown };
+type Incoming = Partial<StoredReading> & { photo_base64?: string; [key: string]: unknown };
+
+/** The thumbnails the pages make (lib/image.ts): a small JPEG, PNG or WebP as a data URL. */
+const THUMB = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
+const THUMB_LIMIT = 100 * 1024; // decoded bytes; the pages' 480 px JPEGs are 20–60 KB
+
+/** What a reading takes in the database (as the storage view counts it). */
+const SIZE = "COALESCE(octet_length(photo), 0) + octet_length(thumb) + pg_column_size(data)";
+
+/** Space per account (TALAO_USER_QUOTA_MB, 200 MB by default), in bytes. */
+function quotaMb(): number {
+  const mb = Number(process.env.TALAO_USER_QUOTA_MB);
+  return Number.isFinite(mb) && mb > 0 ? mb : 200;
+}
 
 export async function save(userId: string, incoming: unknown): Promise<Reading> {
   if (!incoming || typeof incoming !== "object") throw new HttpError(400, "Pedido inválido.");
@@ -78,8 +91,14 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
   if (reading.photo_base64) {
     photo = Buffer.from(String(reading.photo_base64).split(",").pop() ?? "", "base64");
     if (!photo.length) throw new HttpError(400, "A foto não é base64 válido.");
+    if (photo[0] !== 0xff || photo[1] !== 0xd8 || photo[2] !== 0xff) throw new HttpError(415, "A foto guardada tem de ser JPEG.");
   }
   const thumb = String(reading.thumb ?? "");
+  if (thumb) {
+    const match = THUMB.exec(thumb);
+    if (!match) throw new HttpError(400, "A miniatura tem de ser uma imagem JPEG, PNG ou WebP.");
+    if (Buffer.byteLength(match[2], "base64") > THUMB_LIMIT) throw new HttpError(413, "A miniatura é demasiado grande (máximo 100 KB).");
+  }
   delete reading.photo_base64;
   delete reading.thumb;
   delete reading.has_photo;
@@ -91,11 +110,25 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
   const readAt = Number.isNaN(Date.parse(String(reading.when ?? ""))) ? new Date().toISOString() : String(reading.when);
   reading.when = readAt;
   const f = reading.fields;
+  const data = JSON.stringify(reading);
 
   // One transaction, one account at a time: the duplicate flag is right even when a
   // batch saves several readings of the same invoice at once.
   const hidden = await transaction(async (run) => {
     await lockAccount(run, userId);
+    // New images count against the account's space; an edit of the fields always passes.
+    if (photo || thumb) {
+      const [usage] = await run<{ others: string; photo: string; thumb: string }>(
+        `SELECT COALESCE(SUM(${SIZE}) FILTER (WHERE id <> $2), 0) AS others,
+                COALESCE(SUM(COALESCE(octet_length(photo), 0)) FILTER (WHERE id = $2), 0) AS photo,
+                COALESCE(SUM(octet_length(thumb)) FILTER (WHERE id = $2), 0) AS thumb
+           FROM readings WHERE user_id = $1`, [userId, id]);
+      const needed = Number(usage.others) + (photo ? photo.length : Number(usage.photo))
+        + (thumb ? Buffer.byteLength(thumb) : Number(usage.thumb)) + Buffer.byteLength(data);
+      if (needed > quotaMb() * 1024 * 1024) {
+        throw new HttpError(413, `A tua conta já usa o espaço todo (${quotaMb()} MB). Apaga faturas antigas ou repetidas para guardar mais.`);
+      }
+    }
     // An edit (no photo, no thumb) keeps the ones it had.
     await run(
       `INSERT INTO readings (user_id, id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
@@ -111,7 +144,7 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
          photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key`,
       [userId, id, readAt, String(reading.name ?? ""), String(reading.model?.id ?? ""), f.company, f.nif_seller,
        isoDate(f.date), amount(f.total), amount(f.iva_amount), reading.receipt_category || null, Boolean(reading.edited),
-       JSON.stringify(reading), thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
+       data, thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
     );
     await refreshHidden(run, userId);
     const [row] = await run<{ hidden: boolean }>("SELECT hidden FROM readings WHERE user_id = $1 AND id = $2", [userId, id]);
@@ -190,9 +223,6 @@ export async function photo(userId: string, id: string): Promise<Buffer | null> 
   return rows[0]?.photo ?? null;
 }
 
-/** The thumbnails the pages make (lib/image.ts): a small JPEG, PNG or WebP as a data URL. */
-const THUMB = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
-
 export async function thumbImage(userId: string, id: string): Promise<{ type: string; data: Buffer } | null> {
   const rows = await query<{ thumb: string }>("SELECT thumb FROM readings WHERE user_id = $1 AND id = $2", [userId, id]);
   const match = THUMB.exec(rows[0]?.thumb ?? "");
@@ -270,7 +300,7 @@ export async function* pages(userId: string, filters: Filters, sort: "date" | "r
 export async function storage(userId: string): Promise<{ path: string; bytes: number; readings: number }> {
   const [row] = await query<{ readings: string; bytes: string | null }>(
     `SELECT COUNT(*) AS readings,
-            SUM(COALESCE(octet_length(photo), 0) + octet_length(thumb) + octet_length(data::text)) AS bytes
+            SUM(${SIZE}) AS bytes
        FROM readings WHERE user_id = $1 AND NOT hidden`, [userId]);
   return { path: "", bytes: Number(row.bytes ?? 0), readings: Number(row.readings) };
 }

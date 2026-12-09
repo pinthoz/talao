@@ -1,5 +1,7 @@
-// Create (or bring up to date) the database: the account tables (better-auth)
-// and talão's own. Safe to run again. Uses DATABASE_URL (.env.local or the shell).
+// Create (or bring up to date) the database: the account tables (better-auth:
+// user, session, account, verification, and rateLimit since the rate limits are
+// kept in the database) and talão's own. Safe to run again. Uses DATABASE_URL
+// (.env.local or the shell).
 //     npm run db:migrate
 import { getMigrations } from "better-auth/db/migration";
 import pg from "pg";
