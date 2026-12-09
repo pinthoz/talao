@@ -101,8 +101,10 @@ serves the page from the sources and forwards `/api` and `/v1` to the app on por
 
 To use talão from anywhere, with accounts, deploy `site/` (see `site/README.md`)
 and run `.\scripts\tunnel.ps1 -Site https://<your-site>` here. It serves only the API
-(`--api-only`, with a key; it never starts or switches the model, so start the
-app first) through a Cloudflare tunnel, and tells the site where it is. The key
+(`--api-only`, with a key; it never starts or switches the model itself) through a
+Cloudflare tunnel, and tells the site where it is. When the app is not running,
+it first opens `start.ps1` in its own window (`-Model <id>` picks the model,
+`-NoApp` skips this) and waits for the model. The key
 comes from `$env:TALAO_API_KEY` or is asked for (and remembered, encrypted for
 your Windows user, in `data\site.json`); `-ApiKey` still works but stays in the
 shell's history. `$env:TALAO_REGISTER_KEY`, when set, is used only to tell the

@@ -47,8 +47,9 @@ photo and export belongs to one account; no account sees another's.
      `TALAO_USER_QUOTA_MB` (see [Tunnel registration](#tunnel-registration) and
      [Limits](#limits))
 5. **The model.** On the computer with the model, install cloudflared once
-   (`winget install --id Cloudflare.cloudflared`). Start llama-server (pick a model in
-   the local page, `.\scripts\start.ps1`), then:
+   (`winget install --id Cloudflare.cloudflared`), then run the line below. When the
+   app is not running it opens `.\scripts\start.ps1` in its own window (the app and
+   the model used last; `-Model <id>` picks one) and waits for the model:
    ```powershell
    .\scripts\tunnel.ps1 -Site https://<your-site>
    ```

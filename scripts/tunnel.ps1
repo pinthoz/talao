@@ -8,8 +8,13 @@
 # page, no history, and it never starts or switches a model), opens a Cloudflare
 # quick tunnel to it, and tells the site the tunnel's address. The address changes
 # every time, so the site is told every time. Leave this window open; Ctrl+C
-# disconnects. llama-server must be running (pick a model in the local page,
-# http://127.0.0.1:8790, or scripts\start_llama_server.ps1).
+# disconnects.
+#
+# The model: when the main app (port 8790) is not running, this opens
+# scripts\start.ps1 in a window of its own (the app and the model used last, or
+# -Model <id>) and waits for the model before opening the tunnel. That window, and
+# llama-server's, stay open after this one closes; close them to stop the model.
+# -NoApp skips this (llama-server started some other way).
 #
 # The key: $env:TALAO_API_KEY, else the one remembered in data\site.json (encrypted
 # for this Windows user), else it is asked for. -ApiKey still works but lands in the
@@ -23,7 +28,13 @@ param(
     # Deprecated: kept in PowerShell's history. Use $env:TALAO_API_KEY or the prompt.
     [string]$ApiKey = "",
     [int]$Port = 8791,
-    [string]$Python = ""
+    [string]$Python = "",
+    # The main app (scripts\start.ps1): started here when it is not running.
+    [int]$AppPort = 8790,
+    # The model start.ps1 serves: auto (the one used last), or a model id.
+    [string]$Model = "auto",
+    # Do not start the main app (llama-server is started some other way).
+    [switch]$NoApp
 )
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -69,6 +80,34 @@ if (-not (Test-Path -LiteralPath $Python)) { throw "Python not found at $Python;
 
 function Test-Health {
     try { return (Invoke-RestMethod "http://127.0.0.1:$Port/v1/health" -TimeoutSec 2).status -eq "ok" } catch { return $false }
+}
+
+# The main app's state: $null when it is not running, else its /api/status.
+function Get-AppStatus {
+    try { return Invoke-RestMethod "http://127.0.0.1:$AppPort/api/status" -TimeoutSec 2 } catch { return $null }
+}
+
+# The app and the model: the site can only read while llama-server is serving one.
+if (-not $NoApp) {
+    $status = Get-AppStatus
+    if (-not $status) {
+        Write-Host "The app is not running: opening scripts\start.ps1 (model: $Model) in its own window..."
+        Start-Process powershell -WorkingDirectory $Root `
+            -ArgumentList @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $Root "scripts\start.ps1"), "-Model", $Model) | Out-Null
+    }
+    if (-not ($status -and $status.server_running -and -not $status.switching)) {
+        Write-Host "Waiting for the model to load (up to 4 min)..."
+        $deadline = (Get-Date).AddMinutes(4)
+        do {
+            Start-Sleep -Seconds 3
+            $status = Get-AppStatus
+        } until (($status -and $status.server_running -and -not $status.switching) -or (Get-Date) -gt $deadline)
+        if ($status -and $status.server_running) {
+            Write-Host "Model ready: $($status.served)."
+        } else {
+            Write-Warning "The model is not ready yet (see the start.ps1 window). Connecting anyway; the site shows it once it is."
+        }
+    }
 }
 
 $app = $null
