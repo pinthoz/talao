@@ -25,8 +25,9 @@ or removed.
 ```
 
 A model must be served by llama-server: start it with
-`.\scripts\start_llama_server.ps1`, or pick a model in the page.
-`GET /v1/health` tells you whether one is.
+`.\scripts\start_llama_server.ps1` (port 8089; `-Port 8090` for another, then
+start the app with `--llama-server-url http://127.0.0.1:8090`), or pick a model
+in the page. `GET /v1/health` tells you whether one is.
 
 ## Endpoints
 
@@ -51,10 +52,12 @@ Send the image in any of three ways:
 line takes about 0.5 s). Pass it in the query string (`?items=false`), as a form
 field, or as a JSON key.
 
-**Limits.** The image can be up to 25 MB. A reading takes 5 to 25 s (about 6 s
-for the fields, and the items are read at the same time); set client timeouts
-to a few minutes. The model serves up to four requests at a time (llama-server's
-slots; a reading with items makes two); the others wait.
+**Limits.** The image can be up to 25 MB and 40 megapixels. A reading takes 5
+to 25 s (about 6 s for the fields, and the items are read at the same time); set
+client timeouts to a few minutes. The model serves up to four requests at a time
+(llama-server's slots; a reading with items makes two); the others wait. At most
+12 readings run or wait at once (`TALAO_MAX_READINGS`, shared with the page);
+beyond that the answer is 503 `busy`: retry after a few seconds.
 
 **Response** (200):
 
@@ -121,13 +124,19 @@ Every error is JSON with a stable `code`:
 | 400 | `no_image` | No image in the request |
 | 400 | `bad_request` | Unreadable body or option |
 | 401 | `unauthorized` | Missing or wrong API key |
+| 403 | `forbidden` | The `Host` header is not one of this computer's names (see Access) |
 | 404 | `not_found` | No such endpoint |
 | 409 | `unknown_model` | llama-server serves a model this app does not know |
-| 413 | `too_large` | Image over 25 MB |
+| 413 | `too_large` | Image over 25 MB or 40 megapixels |
 | 415 | `unsupported_image` | Not a JPEG, PNG or WebP image |
-| 503 | `model_server_down` | No model is being served |
+| 503 | `model_server_down` | No model is being served, or llama-server did not answer |
 | 503 | `switching_model` | The app is switching models; retry in a minute |
-| 500 | `internal` | The invoice could not be read |
+| 503 | `busy` | Too many readings at once (12 running or waiting); retry in a few seconds |
+| 500 | `internal` | The invoice could not be read (an unexpected error; the app logs it) |
+
+The Python client raises `TalaoError` for all of these (`.status`, `.code`,
+`.message`), and also when the app cannot be reached: `.status` 0 and `.code`
+`connection_error` or `timeout`.
 
 ## Access
 
@@ -137,9 +146,26 @@ Every error is JSON with a stable `code`:
   `X-API-Key: <key>`. Set a key whenever you use `-HostName 0.0.0.0`.
 - **Browsers on other origins.** `-CorsOrigins` (or `TALAO_CORS_ORIGINS`) takes
   a comma-separated list of origins, or `*`, allowed to call `/v1` from a web
-  page.
+  page. It applies to `/v1` only: the page's routes and the history are never
+  readable from other sites.
+- **Host names.** The app answers only to its own names in the `Host` header:
+  `localhost`, `127.0.0.1` and `[::1]` (any port), this computer's IP addresses
+  and, when it listens on the network (`-HostName 0.0.0.0`), its computer name.
+  Others get 403 `forbidden`; this stops web pages from reaching the app through
+  DNS rebinding. To call it by another name (a DNS alias, a reverse proxy), add
+  it to `TALAO_ALLOWED_HOSTS` (comma-separated).
 - **The page's own `/api/...` routes** are not part of the API and may change.
-  They refuse requests sent from other sites.
+  They refuse requests sent from other sites. Switching models and deleting the
+  whole history (or the repeated readings) work only from this computer. The
+  history's lists (`GET /api/readings`) carry `has_thumb` and an empty `thumb`;
+  `GET /api/readings/{id}/thumb` serves the thumbnail image (cached for a day),
+  and `GET /api/readings/{id}` still includes it. Exports never include photos
+  or thumbnails.
+- **Through the tunnel.** `scripts\tunnel.ps1` runs a second server with
+  `--api-only` (only `/v1` and `/docs`, always with a key, any `Host`), which
+  never starts or switches a model. It reads the key from `TALAO_API_KEY` (or
+  asks for it); `TALAO_REGISTER_KEY`, when set, is the key it uses to tell the
+  site the tunnel's address.
 
 ## Examples
 

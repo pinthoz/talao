@@ -47,7 +47,7 @@ training data, the evaluations and the model history.
 | `tests/` | Unit tests (`python -m unittest discover -s tests`) |
 | `design/` | The logo's source image |
 | `models/` | Models and llama.cpp; not committed |
-| `app/store.py` | The history: every reading and its photo, in SQLite (`data/talao.db`; `TALAO_DATA` moves it); not committed |
+| `app/store.py` | The history: every reading and its photo, in SQLite (`data/talao.db`; `TALAO_DATA` moves it; a history from an older version is upgraded when the app opens it); not committed |
 
 ## Setup (Windows PowerShell)
 
@@ -99,20 +99,32 @@ window, if it is not running) and the page's dev server: http://localhost:5173
 serves the page from the sources and forwards `/api` and `/v1` to the app on port 8790.
 
 To use talão from anywhere, with accounts, deploy `site/` (see `site/README.md`)
-and run `.\scripts\tunnel.ps1` here. It serves only the API (`--api-only`, with a
-key) through a Cloudflare tunnel, and tells the site where it is.
+and run `.\scripts\tunnel.ps1 -Site https://<your-site>` here. It serves only the API
+(`--api-only`, with a key; it never starts or switches the model, so start the
+app first) through a Cloudflare tunnel, and tells the site where it is. The key
+comes from `$env:TALAO_API_KEY` or is asked for (and remembered, encrypted for
+your Windows user, in `data\site.json`); `-ApiKey` still works but stays in the
+shell's history. `$env:TALAO_REGISTER_KEY`, when set, is used only to tell the
+site the tunnel's address.
 
 `start.ps1` also starts the model: when none is being served, the one used last
 (V21 the first time) starts in llama-server's own window (port 8089; about 10 s).
 `-Model v23b2` picks another, `-Model none` starts the app only. Switch models
-in the page's model menu; the next start serves the one you picked.
+in the page's model menu; the next start serves the one you picked. By hand,
+`.\scripts\start_llama_server.ps1 -Port 8090` serves on another port; start the
+app with `--llama-server-url http://127.0.0.1:8090` to use it.
 `.\scripts\start.ps1 -HostName 0.0.0.0` opens the app to a phone on the same
-network; only the computer running it can switch models.
+network (at this computer's address or name; the app refuses other host names,
+so a web page cannot reach it through DNS rebinding, and `TALAO_ALLOWED_HOSTS`
+adds more); only the computer running it can switch models or delete the whole
+history.
 
 llama-server runs with 4 slots: a reading takes two (fields and items), and a
 batch reads four photos at a time, 5.2 s per photo instead of 8.2 one by one
-(RTX 2060). vLLM can take its place, in Linux or WSL2: `scripts/vllm_server.py`
-answers the same routes on the same port (setup and measurements in the file).
+(RTX 2060). The app lets 12 readings run or wait at once; more are told the model
+is busy (`TALAO_MAX_READINGS` changes it). vLLM can take its place, in Linux or
+WSL2: `scripts/vllm_server.py` answers the same routes on the same port (on
+127.0.0.1; setup and measurements in the file).
 On a 6 GB card it is no faster than llama.cpp, so it is not the default.
 
 ## API
