@@ -9,6 +9,7 @@ import * as api from "../../lib/api";
 import { copyJson, downloadCsv } from "../../lib/exports";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, prefersReducedMotion, seconds, turnLabel } from "../../lib/format";
 import { takeHandedOver } from "../../lib/handover";
+import { useTouch } from "../../lib/pointer";
 import { openPhoto } from "../../lib/image";
 import { useT } from "../../lib/i18n";
 import { sound } from "../../lib/sound";
@@ -190,9 +191,10 @@ export function ReadPage() {
   }, []);
 
   const edit = useDebouncedEdit(setCurrent, keep);
+  const touch = useTouch();
 
-  // The next invoice: straight to the file picker (the camera on a phone), from the
-  // finished slip or after an error; always in sight at the bottom of the screen.
+  // The next invoice: straight to the file picker (the camera on a phone, with the
+  // gallery as a stub under it), from the finished slip or after an error.
   const showNext = (state === "done" && printed) || state === "error";
   const readNext = (file: File | undefined) => {
     if (!file) return;
@@ -201,10 +203,13 @@ export function ReadPage() {
   };
   const next = showNext ? (
     <div className="next">
-      <input type="file" id="nextInput" className="visually-hidden" accept="image/jpeg,image/png,image/webp"
+      <input type="file" id="nextInput" className="visually-hidden" accept="image/*"
         aria-label={t("Ler outra fatura: escolher a foto")}
         onChange={(event) => { readNext(event.target.files?.[0]); event.target.value = ""; }} />
-      <label className="next-button" htmlFor="nextInput" title={t("Também podes largar a foto em qualquer lado, ou colar com Ctrl+V")}>
+      <input type="file" id="nextCamera" className="visually-hidden" accept="image/*" capture="environment"
+        aria-label={t("Ler outra fatura: fotografar")} tabIndex={touch ? 0 : -1}
+        onChange={(event) => { readNext(event.target.files?.[0]); event.target.value = ""; }} />
+      <label className="next-button" htmlFor={touch ? "nextCamera" : "nextInput"} title={t("Também podes largar a foto em qualquer lado, ou colar com Ctrl+V")}>
         <span className="next-stub"><CameraIcon /></span>
         <span className="next-text">
           <small>{state === "error" ? t("não deu · outra vez") : t("próxima")}</small>
@@ -212,10 +217,13 @@ export function ReadPage() {
           <span className="only-touch">{state === "error" ? t("tirar outra foto") : t("fotografar outra")}</span>
         </span>
       </label>
-      {current && state === "done" && (
+      {(touch || (current && state === "done")) && (
         <div className="next-tools">
-          <button type="button" onClick={() => void copyJson(current).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
-          <button type="button" onClick={() => downloadCsv(current)}>{t("descarregar csv")}</button>
+          {touch && <label htmlFor="nextInput">{t("da galeria")}</label>}
+          {current && state === "done" && <>
+            <button type="button" onClick={() => void copyJson(current).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
+            <button type="button" onClick={() => downloadCsv(current)}>{t("descarregar csv")}</button>
+          </>}
         </div>
       )}
     </div>

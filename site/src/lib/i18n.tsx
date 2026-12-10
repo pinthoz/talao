@@ -54,7 +54,8 @@ const EN: Record<string, string> = {
   "lido no teu computador · guardado na tua conta": "read on your computer · kept in your account",
   "Escolher a foto de uma fatura": "Choose an invoice photo", "Larga a fatura aqui": "Drop the invoice here",
   "Fotografa a fatura": "Photograph the invoice", "ou": "or", "escolhe uma foto": "choose a photo", "cola com Ctrl+V": "paste with Ctrl+V",
-  "abrir câmara ou galeria": "open camera or gallery",
+  "abrir a câmara": "open the camera", "escolher da galeria": "choose from the gallery", "da galeria": "from the gallery",
+"Fotografar uma fatura": "Photograph an invoice", "Ler outra fatura: fotografar": "Read another invoice: take the photo",
   // reading
   "Espera que acabe.": "Wait for it to finish.", "Usa uma foto JPG, PNG ou WebP.": "Use a JPG, PNG or WebP photo.",
   "A imagem tem mais de 25 MB.": "The image is over 25 MB.", "imagem colada": "pasted image",

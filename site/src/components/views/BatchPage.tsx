@@ -53,7 +53,7 @@ export function BatchPage() {
         ]} />
       </header>
 
-      <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/jpeg,image/png,image/webp"
+      <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/*"
         onChange={(event) => { add(event.target.files); event.target.value = ""; }} />
       <label className="batch-drop" htmlFor="batchInput">
         <UploadIcon />

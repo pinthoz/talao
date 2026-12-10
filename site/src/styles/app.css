@@ -203,7 +203,18 @@ body.dragging:not([data-state="empty"])::after { /* drop over a result */
   mask: var(--tear-down) 0 0 / 12px 14px repeat-x;
 }
 .blank:hover, body.dragging .blank { transform: rotate(0deg) translateY(-6px); }
-.visually-hidden:focus-visible + .blank { outline: 2px solid var(--stamp); outline-offset: 6px; }
+.visually-hidden:focus-visible ~ .blank { outline: 2px solid var(--stamp); outline-offset: 6px; }
+/* the slip and, on a phone, the gallery stub under it */
+.blank-col { width: min(360px, 100%); display: flex; flex-direction: column; align-items: center; gap: 26px; }
+.blank-col .blank { width: 100%; }
+.blank-alt {
+  padding: 9px 15px 8px; background: var(--slip); color: var(--ink-soft); cursor: pointer;
+  box-shadow: var(--shadow), 0 8px 16px -10px rgba(0, 0, 0, .5);
+  font-size: 13px; transform: rotate(1.4deg);
+  transition: transform .25s cubic-bezier(.2, 1.4, .4, 1);
+}
+.blank-alt u { text-decoration: none; color: var(--ink); border-bottom: 1.5px solid var(--stamp); }
+.blank-alt:active { transform: rotate(0deg) scale(.97); }
 .blank-dot {
   position: absolute; right: 28px; top: 28px; width: 20px; height: 20px; border-radius: 50%;
   background: var(--stamp); transition: transform .3s cubic-bezier(.2, 1.6, .4, 1);
@@ -525,16 +536,16 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 .next-button:hover { transform: rotate(0deg) translateY(-3px); box-shadow: var(--shadow), 0 16px 28px -12px rgba(0, 0, 0, .6); }
 .next-button:hover .camera-icon { transform: rotate(-14deg) scale(1.08); }
 .next-button:active { transform: rotate(0deg) translateY(0) scale(.98); }
-.visually-hidden:focus-visible + .next-button { outline: 2px solid var(--stamp); outline-offset: 4px; }
+.visually-hidden:focus-visible ~ .next-button { outline: 2px solid var(--stamp); outline-offset: 4px; }
 @keyframes next-in { from { opacity: 0; transform: translateY(-18px) rotate(-8deg); } }
 /* copy and CSV, two small stubs under the ticket */
 .next-tools { display: flex; gap: 8px; margin-top: 18px; transform: rotate(-2deg); transform-origin: 0 0; animation: next-in .6s cubic-bezier(.2, 1.3, .4, 1) .3s backwards; }
-.next-tools button {
-  padding: 7px 11px 6px; background: var(--slip); color: var(--ink-soft); box-shadow: var(--shadow), 0 8px 16px -10px rgba(0, 0, 0, .5);
+.next-tools button, .next-tools label {
+  padding: 7px 11px 6px; cursor: pointer; background: var(--slip); color: var(--ink-soft); box-shadow: var(--shadow), 0 8px 16px -10px rgba(0, 0, 0, .5);
   font-size: 12px; letter-spacing: .02em; transition: color .15s, transform .25s cubic-bezier(.2, 1.4, .4, 1);
 }
-.next-tools button:hover { color: var(--stamp); transform: translateY(-2px); }
-@media (prefers-reduced-motion: reduce) { .next-button, .next-tools, .next-tools button, .camera-icon { animation: none; transition: none; } }
+.next-tools button:hover, .next-tools label:hover { color: var(--stamp); transform: translateY(-2px); }
+@media (prefers-reduced-motion: reduce) { .next-button, .next-tools, .next-tools button, .next-tools label, .camera-icon, .blank-alt { animation: none; transition: none; } }
 
 /* ---------- how it works (under the empty page) ---------- */
 /* it slides over the sample receipts on the empty page (which lie fixed on top of it) */
