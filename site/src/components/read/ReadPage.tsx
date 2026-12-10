@@ -9,6 +9,7 @@ import * as api from "../../lib/api";
 import { copyJson, downloadCsv } from "../../lib/exports";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES, prefersReducedMotion, seconds, turnLabel } from "../../lib/format";
 import { takeHandedOver } from "../../lib/handover";
+import { asJpeg, isHeif } from "../../lib/heic";
 import { useTouch } from "../../lib/pointer";
 import { openPhoto } from "../../lib/image";
 import { useT } from "../../lib/i18n";
@@ -49,6 +50,8 @@ export function ReadPage() {
   const objectUrl = useRef<string | null>(null);
   const alive = useRef(true);
   const stateRef = useRef(state);
+  // A HEIC photo being turned into JPEG, before the reading starts.
+  const converting = useRef(false);
   stateRef.current = state;
 
   // The stylesheet reads the page's state from <body data-state>.
@@ -82,9 +85,23 @@ export function ReadPage() {
     setPrintKey((key) => key + 1);
   }, []);
 
-  const readFile = useCallback(async (file: File | undefined) => {
-    if (!file) return;
-    if (stateRef.current === "reading" || status?.switching) { toast(t("Espera que acabe.")); return; }
+  const readFile = useCallback(async (picked: File | undefined) => {
+    if (!picked) return;
+    if (stateRef.current === "reading" || converting.current || status?.switching) { toast(t("Espera que acabe.")); return; }
+    if (picked.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB."), "error"); return; }
+    let file = picked;
+    if (await isHeif(picked)) {
+      converting.current = true;
+      setAnnounce(t("A converter a foto HEIC…"));
+      toast(t("A converter a foto HEIC…"));
+      try {
+        const jpeg = await asJpeg(picked);
+        if (!jpeg) { toast(t("Não consegui abrir esta foto HEIC. Tira outra, ou guarda-a como JPG."), "error"); return; }
+        file = jpeg;
+      } finally {
+        converting.current = false;
+      }
+    }
     if (!ACCEPTED_TYPES.includes(file.type)) { toast(t("Usa uma foto JPG, PNG ou WebP."), "error"); return; }
     if (file.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB."), "error"); return; }
     const name = file.name || t("imagem colada");

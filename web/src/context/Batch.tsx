@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import * as api from "../lib/api";
 import { ACCEPTED_TYPES, MAX_IMAGE_BYTES } from "../lib/format";
 import { t } from "../lib/i18n";
+import { asJpeg, maybeHeif } from "../lib/heic";
 import { openPhoto } from "../lib/image";
 import type { Reading } from "../lib/types";
 import { useArchive } from "./Archive";
@@ -56,7 +57,7 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const add = useCallback((files: FileList | File[] | null | undefined) => {
-    const accepted = [...(files ?? [])].filter((file) => ACCEPTED_TYPES.includes(file.type) && file.size <= MAX_IMAGE_BYTES);
+    const accepted = [...(files ?? [])].filter((file) => (ACCEPTED_TYPES.includes(file.type) || maybeHeif(file)) && file.size <= MAX_IMAGE_BYTES);
     if (!accepted.length) return;
     setJobs((list) => [...list, ...accepted.map((file, i) => ({ key: `${Date.now()}-${i}-${file.name}`, file, state: "waiting" as JobState }))]);
   }, []);
@@ -73,10 +74,13 @@ export function BatchProvider({ children }: { children: ReactNode }) {
         if (!job || stop.current) return;
         update(job.key, { state: "reading", error: undefined });
         const started = performance.now();
+        // A HEIC photo becomes a JPEG first; the list keeps showing the original's name.
+        const photo = await asJpeg(job.file);
+        if (!photo) { update(job.key, { state: "error", error: t("não consegui abrir esta foto HEIC") }); continue; }
         // Decoded once: the upload, the thumbnail and the kept photo come from it.
-        const opened = await openPhoto(job.file);
+        const opened = await openPhoto(photo);
         try {
-          const result = await api.extract(opened?.upload ?? job.file, latest.current.withItems);
+          const result = await api.extract(opened?.upload ?? photo, latest.current.withItems);
           const reading: Reading = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, when: new Date().toISOString(),
             name: job.file.name, thumb: opened ? await opened.thumb(result.rotation) : "", ...result,

@@ -7,6 +7,7 @@ import { useNavigate } from "@/lib/router";
 import { useBatch } from "../context/Batch";
 import { useToast } from "../context/Toasts";
 import { handOver } from "../lib/handover";
+import { maybeHeif } from "../lib/heic";
 import { useT } from "../lib/i18n";
 
 const OWN_DROP = ["/", "/lote"];
@@ -27,7 +28,7 @@ export function DropAnywhere() {
       event.preventDefault();
       if (OWN_DROP.includes(window.location.pathname)) return;
       const { navigate: go, add: queue, toast: say, t: tr } = latest.current;
-      const images = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+      const images = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith("image/") || maybeHeif(file));
       if (!images.length) { say(tr("Usa uma foto JPG, PNG ou WebP."), "error"); return; }
       if (images.length === 1) {
         handOver(images[0]);
