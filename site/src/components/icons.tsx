@@ -49,6 +49,14 @@ export function CameraIcon() {
   );
 }
 
+export function GalleryIcon() {
+  return (
+    <svg className="gallery-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 5.5h16v13H4z" /><path d="m4 16 4.5-4.5 4 4 2.5-2.5 5 5" /><circle cx="15.5" cy="9.5" r="1.5" />
+    </svg>
+  );
+}
+
 // The ticket buttons (Ticket.tsx): one stroke icon each, in the stub's round stamp.
 const TICKET_PATHS = {
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>',

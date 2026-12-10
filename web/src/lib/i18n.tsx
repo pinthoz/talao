@@ -52,9 +52,9 @@ const EN: Record<string, string> = {
   "lido no teu computador · guardado na tua conta": "read on your computer · kept in your account",
   "Escolher a foto de uma fatura": "Choose an invoice photo", "Larga a fatura aqui": "Drop the invoice here",
   "Fotografa a fatura": "Photograph the invoice", "ou": "or", "escolhe uma foto": "choose a photo", "cola com Ctrl+V": "paste with Ctrl+V",
-  "abrir a câmara": "open the camera", "A converter a foto HEIC…": "Converting the HEIC photo…",
+  "câmara": "camera", "galeria": "gallery", "A converter a foto HEIC…": "Converting the HEIC photo…",
 "Não consegui abrir esta foto HEIC. Tira outra, ou guarda-a como JPG.": "Could not open this HEIC photo. Take another, or save it as JPG.",
-"não consegui abrir esta foto HEIC": "could not open this HEIC photo", "escolher da galeria": "choose from the gallery", "da galeria": "from the gallery",
+"não consegui abrir esta foto HEIC": "could not open this HEIC photo", "da galeria": "from the gallery",
 "Fotografar uma fatura": "Photograph an invoice", "Ler outra fatura: fotografar": "Read another invoice: take the photo",
   // reading
   "Espera que acabe.": "Wait for it to finish.", "Usa uma foto JPG, PNG ou WebP.": "Use a JPG, PNG or WebP photo.",

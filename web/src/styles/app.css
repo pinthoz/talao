@@ -204,17 +204,33 @@ body.dragging:not([data-state="empty"])::after { /* drop over a result */
 }
 .blank:hover, body.dragging .blank { transform: rotate(0deg) translateY(-6px); }
 .visually-hidden:focus-visible ~ .blank { outline: 2px solid var(--stamp); outline-offset: 6px; }
-/* the slip and, on a phone, the gallery stub under it */
-.blank-col { width: min(360px, 100%); display: flex; flex-direction: column; align-items: center; gap: 26px; }
-.blank-col .blank { width: 100%; }
-.blank-alt {
-  padding: 9px 15px 8px; background: var(--slip); color: var(--ink-soft); cursor: pointer;
-  box-shadow: var(--shadow), 0 8px 16px -10px rgba(0, 0, 0, .5);
-  font-size: 13px; transform: rotate(1.4deg);
-  transition: transform .25s cubic-bezier(.2, 1.4, .4, 1);
+.blank-main { display: flex; flex-direction: column; align-items: center; cursor: pointer; }
+.blank-main::after { content: ""; position: absolute; inset: 0; } /* the whole slip picks the photo */
+/* on a phone, two stubs on the slip, above its own tap area: the camera or the gallery */
+.blank-pick { display: none; position: relative; z-index: 1; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 24px; }
+@media (pointer: coarse) { .blank-pick { display: flex; } }
+.pick {
+  display: flex; align-items: stretch; cursor: pointer;
+  background: var(--slip); color: var(--ink); border: 1.5px solid var(--line);
+  box-shadow: 0 8px 16px -12px rgba(0, 0, 0, .55);
+  transform: rotate(var(--tilt)); transition: transform .25s cubic-bezier(.2, 1.4, .4, 1);
 }
-.blank-alt u { text-decoration: none; color: var(--ink); border-bottom: 1.5px solid var(--stamp); }
-.blank-alt:active { transform: rotate(0deg) scale(.97); }
+.pick-camera { --tilt: -1.6deg; }
+.pick-gallery { --tilt: 1.2deg; }
+.pick:active { transform: rotate(0deg) scale(.96); }
+.pick-stub { display: grid; place-items: center; padding: 8px 8px 8px 9px; border-right: 1.5px dashed var(--line); }
+.pick .camera-icon, .gallery-icon { width: 32px; height: 32px; padding: 7px; }
+.gallery-icon {
+  border-radius: 50%; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink);
+  fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round;
+}
+.pick-text { display: flex; align-items: center; padding: 0 14px 0 10px; font: italic 400 21px/1 var(--serif); letter-spacing: -.01em; }
+@media (max-width: 400px) {
+  .blank { padding-left: 20px; padding-right: 20px; }
+  .blank-pick { gap: 10px; }
+  .pick-stub { padding: 6px 6px 6px 7px; }
+  .pick-text { padding: 0 11px 0 8px; font-size: 19px; }
+}
 .blank-dot {
   position: absolute; right: 28px; top: 28px; width: 20px; height: 20px; border-radius: 50%;
   background: var(--stamp); transition: transform .3s cubic-bezier(.2, 1.6, .4, 1);
@@ -545,7 +561,7 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
   font-size: 12px; letter-spacing: .02em; transition: color .15s, transform .25s cubic-bezier(.2, 1.4, .4, 1);
 }
 .next-tools button:hover, .next-tools label:hover { color: var(--stamp); transform: translateY(-2px); }
-@media (prefers-reduced-motion: reduce) { .next-button, .next-tools, .next-tools button, .next-tools label, .camera-icon, .blank-alt { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) { .next-button, .next-tools, .next-tools button, .next-tools label, .camera-icon, .pick { animation: none; transition: none; } }
 
 /* ---------- how it works (under the empty page) ---------- */
 /* it slides over the sample receipts on the empty page (which lie fixed on top of it) */
