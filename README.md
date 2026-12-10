@@ -110,6 +110,8 @@ your Windows user, in `data\site.json`); `-ApiKey` still works but stays in the
 shell's history. `$env:TALAO_REGISTER_KEY`, when set, is used only to tell the
 site the tunnel's address.
 
+![How the site reaches the model on this computer: users → site on Vercel (with Neon) → Cloudflare tunnel → this PC (API on 8791, llama-server on 8089, the GPU)](docs/architecture.png)
+
 `start.ps1` also starts the model: when none is being served, the one used last
 (V21 the first time) starts in llama-server's own window (port 8089; about 10 s).
 `-Model v23b2` picks another, `-Model none` starts the app only. Switch models
