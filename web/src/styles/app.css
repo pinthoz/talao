@@ -640,10 +640,17 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 }
 @media (max-width: 900px) {
   .how-steps { grid-template-columns: 1fr; gap: 34px; }
-  .month-slip { grid-template-columns: 1fr; align-items: start; }
+  .month-slip { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .month-sum { padding: 22px 22px 18px; }
   .month-cats { border: 0; border-top: 1.5px dashed var(--line); padding: 16px 22px; }
   .month-slip > .statement { grid-column: 1; justify-self: start; margin: 4px 22px 26px; }
+}
+@media (max-width: 420px) { /* a narrow phone: the categories give up their minimum widths */
+  .month-sum { padding: 20px 18px 16px; }
+  .month-cats { padding: 16px 18px; }
+  .month-cats li { grid-template-columns: 16px minmax(0, 88px) minmax(28px, 1fr) auto; gap: 0 8px; }
+  .month-cats li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .month-slip > .statement { margin-left: 18px; margin-right: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .how-steps li, .statement, .statement i { transition: none; } }
 
@@ -780,6 +787,7 @@ body[data-state="reading"] .feed::before { /* the paper tongue, waiting */
 }
 @media (max-width: 420px) {
   .sound > span { display: none; }
+  .intro .drop-meta { white-space: normal; }
   .facts { grid-template-columns: 1fr; }
 }
 

@@ -107,6 +107,7 @@
 .empty-note { padding: 40px 0; color: var(--ink-soft); font-size: 15px; }
 .empty-note a:not(.ticket), .page a:not(.ledger-row):not(.ticket) { color: var(--ink); text-decoration-color: var(--stamp); text-underline-offset: 3px; }
 code, .code { font: 400 12.5px/1.6 var(--mono); }
+code { overflow-wrap: anywhere; } /* a path or an address breaks rather than widen a phone's page */
 .code { background: var(--paper-deep); padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; }
 
 
