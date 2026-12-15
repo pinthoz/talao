@@ -12,6 +12,7 @@ import type { Reading } from "../lib/types";
 import { useArchive } from "./Archive";
 import { useServer } from "./Server";
 import { useSettings } from "./Settings";
+import { useToast } from "./Toasts";
 
 // Photos read at the same time. llama-server has 4 slots (scripts/start_llama_server.ps1)
 // and a reading uses two (fields and items); 4 in flight keeps them all busy.
@@ -24,12 +25,17 @@ export interface Job { key: string; file: File; state: JobState; reading?: Readi
 interface BatchValue {
   jobs: Job[];
   running: boolean;
+  /** "Stop after these" was pressed: the readings in progress are finishing. */
+  stopping: boolean;
+  /** Why the batch paused itself (the model, the app or the connection failed), until it goes on. */
+  paused: string;
   add: (files: FileList | File[] | null | undefined) => void;
   /** Finish the readings in progress, then stop. */
   stopAfterThis: () => void;
   resume: () => void;
   /** Put the photos that failed back in the queue. */
   retryFailed: () => void;
+  /** Clear the list; with photos still waiting (only in this page's memory), only the read ones go. */
   clear: () => void;
 }
 
@@ -39,8 +45,11 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   const { items: withItems } = useSettings();
   const { acquireReading } = useServer();
   const { keep } = useArchive();
+  const toast = useToast();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [paused, setPaused] = useState("");
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
   // Workers reading now; photos added mid-batch top them up to AT_ONCE.
@@ -57,10 +66,16 @@ export function BatchProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const add = useCallback((files: FileList | File[] | null | undefined) => {
-    const accepted = [...(files ?? [])].filter((file) => (ACCEPTED_TYPES.includes(file.type) || maybeHeif(file)) && file.size <= MAX_IMAGE_BYTES);
+    const given = [...(files ?? [])];
+    const accepted = given.filter((file) => (ACCEPTED_TYPES.includes(file.type) || maybeHeif(file)) && file.size <= MAX_IMAGE_BYTES);
+    const skipped = given.length - accepted.length;
+    if (skipped) {
+      toast(skipped === 1 ? t("1 foto ignorada (não é imagem ou tem mais de 25 MB)")
+        : t("{n} fotos ignoradas (não são imagens ou têm mais de 25 MB)", { n: skipped }), "error");
+    }
     if (!accepted.length) return;
     setJobs((list) => [...list, ...accepted.map((file, i) => ({ key: `${Date.now()}-${i}-${file.name}`, file, state: "waiting" as JobState }))]);
-  }, []);
+  }, [toast]);
 
   // Each worker takes the next waiting photo until the list is done or "stop
   // after these"; update() marks it in jobsRef before any await, so two workers
@@ -93,16 +108,24 @@ export function BatchProvider({ children }: { children: ReactNode }) {
           }
           update(job.key, { state: "done", reading, duplicate: Boolean(saved.duplicate), seconds: (performance.now() - started) / 1000 });
         } catch (error) {
-          update(job.key, { state: "error", error: error instanceof Error ? error.message : t("erro") });
+          const message = error instanceof Error ? error.message : t("erro");
+          if (error instanceof api.ApiFailure && error.status === 0) {
+            // No connection: the photo was not read; it waits again, and the batch pauses.
+            update(job.key, { state: "waiting", error: undefined });
+            stop.current = true;
+            setPaused(message);
+            continue;
+          }
+          update(job.key, { state: "error", error: message });
           // The model or the app is down: pause instead of failing every photo left.
-          if (!(error instanceof api.ApiFailure) || error.status >= 500) stop.current = true;
+          if (!(error instanceof api.ApiFailure) || error.status >= 500) { stop.current = true; setPaused(message); }
         } finally {
           opened?.close();
         }
       }
     } finally {
       active.current -= 1;
-      if (active.current === 0) { setRunning(false); release.current?.(); release.current = null; }
+      if (active.current === 0) { setRunning(false); setStopping(false); release.current?.(); release.current = null; }
     }
   }, [update]);
 
@@ -127,16 +150,31 @@ export function BatchProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [unfinished]);
 
-  const stopAfterThis = useCallback(() => { stop.current = true; }, []);
-  const resume = useCallback(() => { stop.current = false; pump(); }, [pump]);
+  const stopAfterThis = useCallback(() => {
+    stop.current = true;
+    if (active.current) setStopping(true);
+  }, []);
+  const resume = useCallback(() => { stop.current = false; setPaused(""); pump(); }, [pump]);
   const retryFailed = useCallback(() => {
     stop.current = false;
+    setPaused("");
     setJobs((list) => list.map((job) => (job.state === "error" ? { ...job, state: "waiting", error: undefined } : job)));
   }, []);
-  const clear = useCallback(() => { if (!active.current) setJobs([]); }, []);
+  // Photos not read yet exist only here: with some waiting, only the read ones go.
+  // An empty list starts afresh (the next photos are read at once).
+  const clear = useCallback(() => {
+    if (active.current) return;
+    if (jobsRef.current.some((job) => job.state === "waiting")) {
+      setJobs((list) => list.filter((job) => job.state !== "done"));
+      return;
+    }
+    stop.current = false;
+    setPaused("");
+    setJobs([]);
+  }, []);
 
-  const value = useMemo(() => ({ jobs, running, add, stopAfterThis, resume, retryFailed, clear }),
-    [jobs, running, add, stopAfterThis, resume, retryFailed, clear]);
+  const value = useMemo(() => ({ jobs, running, stopping, paused, add, stopAfterThis, resume, retryFailed, clear }),
+    [jobs, running, stopping, paused, add, stopAfterThis, resume, retryFailed, clear]);
   return <BatchContext.Provider value={value}>{children}</BatchContext.Provider>;
 }
 

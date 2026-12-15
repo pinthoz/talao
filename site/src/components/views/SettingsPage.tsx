@@ -11,15 +11,20 @@ import { useT } from "../../lib/i18n";
 import type { Storage } from "../../lib/types";
 import { TicketIcon } from "../icons";
 import { TicketFace, TicketToggle } from "../Ticket";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
 
 const size = (bytes: number) =>
   bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} MB` : `${Math.round(bytes / 1024)} KB`;
+/** 12.34 MB -> "12,3"; 100 MB -> "100". */
+const megabytes = (bytes: number) => (bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, "").replace(".", ",");
+/** From this share of the account's space on, the page says how to free some. */
+const NEARLY_FULL = 0.9;
 
 export function SettingsPage() {
   usePageState();
   const toast = useToast();
   const t = useT();
+  useRouteTitle(t("Definições"));
   const account = useAccount();
   const { items, setItems, sound, toggleSound } = useSettings();
   const { status, served } = useServer();
@@ -30,12 +35,16 @@ export function SettingsPage() {
   const [repeated, setRepeated] = useState(0);
   useEffect(() => { api.getDuplicates().then((result) => setRepeated(result.count)).catch(() => setRepeated(0)); }, [version]);
 
+  // The account's space (quota_bytes), when the site says it.
+  const quota = (storage as (Storage & { quota_bytes?: number }) | null)?.quota_bytes ?? 0;
+  const nearlyFull = Boolean(storage && quota && storage.bytes >= quota * NEARLY_FULL);
+
   const computer = !status ? "…" : status.reachable === false ? t("desligado")
     : status.server_running ? t("ligado, a servir {name}", { name: served?.name ?? status.served ?? t("um modelo") }) : t("ligado, mas sem modelo a correr");
 
   return (
     <main className="page settings">
-      <header className="page-head"><h1>{t("Definições")}</h1></header>
+      <header className="page-head"><h1 tabIndex={-1}>{t("Definições")}</h1></header>
 
       <section className="panel">
         <h2>{t("leitura")}</h2>
@@ -58,7 +67,12 @@ export function SettingsPage() {
 
       <section className="panel">
         <h2>{t("os teus dados")}</h2>
-        <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {size(storage.bytes)}</> : "…"}</p>
+        <p>{storage ? <>{t(storage.readings === 1 ? "{n} fatura guardada" : "{n} faturas guardadas", { n: storage.readings })} · {quota
+          ? t("{used} de {quota} MB", { used: megabytes(storage.bytes), quota: megabytes(quota) }) : size(storage.bytes)}</> : "…"}</p>
+        {nearlyFull && (
+          <p className="err small">{repeated > 0 ? t("Quase sem espaço: «apagar repetidas», aqui em baixo, liberta algum.")
+            : t("Quase sem espaço: apaga faturas antigas no histórico para poderes guardar novas.")}</p>
+        )}
         <p className="muted small">{t("Ficam na tua conta; mais ninguém os vê. As fotos guardadas são a versão endireitada, com cerca de 1600 px.")}</p>
         {repeated > 0 && (
           <p className="muted small">{t(repeated === 1 ? "{n} leitura repetida não conta nas listas nem nas despesas." : "{n} leituras repetidas não contam nas listas nem nas despesas.", { n: repeated })}</p>

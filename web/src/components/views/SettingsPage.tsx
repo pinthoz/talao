@@ -9,7 +9,7 @@ import { useT } from "../../lib/i18n";
 import type { Health, Storage } from "../../lib/types";
 import { TicketIcon } from "../icons";
 import { TicketFace, TicketToggle } from "../Ticket";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
 
 const size = (bytes: number) =>
   bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} MB` : `${Math.round(bytes / 1024)} KB`;
@@ -18,6 +18,7 @@ export function SettingsPage() {
   usePageState();
   const toast = useToast();
   const t = useT();
+  useRouteTitle(t("Definições"));
   const { items, setItems, sound, toggleSound } = useSettings();
   const { status, reading, switchTo } = useServer();
   const { version, clear, refresh } = useArchive();
@@ -34,7 +35,7 @@ export function SettingsPage() {
 
   return (
     <main className="page settings">
-      <header className="page-head"><h1>{t("Definições")}</h1></header>
+      <header className="page-head"><h1 tabIndex={-1}>{t("Definições")}</h1></header>
 
       <section className="panel">
         <h2>{t("leitura")}</h2>

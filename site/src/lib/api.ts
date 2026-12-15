@@ -8,7 +8,13 @@ export class ApiFailure extends Error {
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+  let response: Response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    // The network itself failed ("Failed to fetch", "Load failed"): no answer at all.
+    throw new ApiFailure(t("Sem ligação. Verifica a internet e tenta outra vez."), 0);
+  }
   let payload: unknown = null;
   try { payload = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {

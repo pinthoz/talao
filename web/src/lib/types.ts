@@ -18,6 +18,8 @@ export interface ServerStatus {
   busy: boolean;
   models: ModelInfo[];
   can_switch?: boolean;
+  /** Site only: false when the computer that runs the model cannot be reached. */
+  reachable?: boolean;
 }
 
 export interface Item {

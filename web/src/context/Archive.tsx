@@ -26,6 +26,12 @@ interface ArchiveValue {
    *  Saves of one reading go one after the other, and each sends its latest fields. */
   keep: (reading: Reading, photo?: string | Promise<string>, quiet?: boolean) => Promise<Reading | null>;
   remove: (id: string) => Promise<boolean>;
+  /** Delete with a way back: the reading leaves the lists now and is deleted `ms`
+   *  later (after `settle`, which closes the "desfazer" message). The function
+   *  returned undoes it until then. A page closed meanwhile deletes nothing. */
+  removeLater: (id: string, ms: number, settle?: () => void) => () => void;
+  /** Readings on their way out (removeLater): the lists leave them out. */
+  hidden: ReadonlySet<string>;
   clear: () => Promise<void>;
   /** Fetch again after a change made outside this context (such as removing the repeated). */
   refresh: () => Promise<void>;
@@ -149,13 +155,51 @@ export function ArchiveProvider({ children }: { children: ReactNode }) {
     }
   }, [changed, toast]);
 
+  // Readings on their way out: "pending" until deleted, then "gone" (kept out of
+  // the lists until they are fetched again without it).
+  const [leaving, setLeaving] = useState<ReadonlyMap<string, "pending" | "gone">>(() => new Map());
+  const mark = useCallback((id: string, state: "pending" | "gone" | null) => setLeaving((shown) => {
+    const next = new Map(shown);
+    if (state) next.set(id, state); else next.delete(id);
+    return next;
+  }), []);
+  const deleting = useRef(new Map<string, number>());
+  useEffect(() => {
+    const timers = deleting.current;
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, []);
+  const removeLater = useCallback((id: string, ms: number, settle?: () => void) => {
+    mark(id, "pending");
+    window.clearTimeout(deleting.current.get(id));
+    deleting.current.set(id, window.setTimeout(async () => {
+      deleting.current.delete(id);
+      settle?.();
+      // Not deleted (an error, said by removeOne): it comes back.
+      mark(id, (await removeOne(id)) ? "gone" : null);
+    }, ms));
+    return () => {
+      const timer = deleting.current.get(id);
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      deleting.current.delete(id);
+      mark(id, null);
+    };
+  }, [removeOne, mark]);
+
   const clear = useCallback(async () => {
     await api.deleteAllReadings();
     await changed();
   }, [changed]);
 
-  const value = useMemo(() => ({ recent, total, version, keep, remove: removeOne, clear, refresh: changed }),
-    [recent, total, version, keep, removeOne, clear, changed]);
+  const value = useMemo(() => {
+    const hidden: ReadonlySet<string> = new Set(leaving.keys());
+    const pending = [...leaving.values()].filter((state) => state === "pending").length;
+    return {
+      recent: hidden.size ? recent.filter((reading) => !hidden.has(reading.id)) : recent,
+      total: Math.max(0, total - pending), version,
+      keep, remove: removeOne, removeLater, hidden, clear, refresh: changed,
+    };
+  }, [recent, total, version, keep, removeOne, removeLater, leaving, clear, changed]);
   return <ArchiveContext.Provider value={value}>{children}</ArchiveContext.Provider>;
 }
 

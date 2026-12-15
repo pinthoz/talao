@@ -13,7 +13,7 @@ import { DateField } from "../DateField";
 import { Select } from "../Select";
 import { TicketFace, TotalTicket } from "../Ticket";
 import { Spike } from "./Spike";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
 
 const SORTS: { value: string; label: string }[] = [
   { value: "date:desc", label: "Data · mais recentes" },
@@ -23,6 +23,7 @@ const SORTS: { value: string; label: string }[] = [
   { value: "read_at:desc", label: "Lidas há pouco" },
 ];
 const PAGE = 50;
+const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replace(",", ".")) || 0;
 
 /** Pages fetched while readings were added can overlap: each reading once. */
 function unique(readings: Reading[]): Reading[] {
@@ -33,7 +34,8 @@ function unique(readings: Reading[]): Reading[] {
 export function HistoryPage() {
   usePageState();
   const t = useT();
-  const { version } = useArchive();
+  useRouteTitle(t("Histórico"));
+  const { version, hidden } = useArchive();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   // Opened from the spending page (a day, a category, a month...): a way back to it.
@@ -94,6 +96,16 @@ export function HistoryPage() {
       .catch((failure: Error) => { if (token === request.current) setError(failure.message); });
   }, [filters, version]);
 
+  // A reading just deleted (its "desfazer" still on offer) is already left out.
+  const list = useMemo(() => {
+    const out = page && hidden.size ? page.readings.filter((reading) => hidden.has(reading.id)) : [];
+    if (!page || !out.length) return page;
+    return {
+      ...page, readings: page.readings.filter((reading) => !hidden.has(reading.id)), total: page.total - out.length,
+      sum: page.sum - out.reduce((sum, reading) => sum + amountOf(reading.fields.total), 0),
+    };
+  }, [page, hidden]);
+
   const showMore = () => {
     if (!page || loadingMore) return;
     const token = request.current;
@@ -128,14 +140,14 @@ export function HistoryPage() {
         </div>
       )}
       <header className="page-head">
-        <h1>{t("Histórico")}</h1>
-        {page ? <TotalTicket count={page.total} total={euro(page.sum)}
-            label={filtered ? t(page.total === 1 ? "encontrada" : "encontradas") : t(page.total === 1 ? "fatura" : "faturas")} />
+        <h1 tabIndex={-1}>{t("Histórico")}</h1>
+        {list ? <TotalTicket count={list.total} total={euro(list.sum)}
+            label={filtered ? t(list.total === 1 ? "encontrada" : "encontradas") : t(list.total === 1 ? "fatura" : "faturas")} />
           : <p className="page-sub">…</p>}
       </header>
 
       <div className="filters" role="search">
-        <input type="search" className="field grow" placeholder={t("procurar emitente, NIF, artigo…")} value={search}
+        <input type="search" className="field grow" placeholder={t("procurar emitente, NIF, número, artigo…")} value={search}
           onChange={(event) => setSearch(event.target.value)} aria-label={t("Procurar")} />
         <Select title={t("Categoria")} value={filters.category ?? ""} onChange={(value) => set("category", value)} choices={[
           { value: "", label: t("todas as categorias"), icon: <TicketIcon name="all" /> },
@@ -166,15 +178,15 @@ export function HistoryPage() {
       </div>
 
       {error && <p className="err">{error}</p>}
-      {page && !page.total && (
+      {list && !list.total && (
         <div className="empty-note">
           {filtered ? <p>{t("Nada encontrado com estes filtros.")}</p>
             : <p>{t("Ainda não há faturas no histórico.")} <Link to="/">{t("Lê a primeira →")}</Link></p>}
         </div>
       )}
-      {page && page.total > 0 && (
+      {list && list.total > 0 && (
         <ol className="ledger">
-          {page.readings.map((reading) => (
+          {list.readings.map((reading) => (
             <li key={reading.id}>
               <Link to={`/historico/${encodeURIComponent(reading.id)}`} className="ledger-row">
                 <img src={api.thumbSrc(reading)} alt="" loading="lazy" />
@@ -192,15 +204,15 @@ export function HistoryPage() {
           ))}
         </ol>
       )}
-      {page && page.readings.length < page.total && (
+      {list && list.readings.length < list.total && (
         <div className="ticket-row center">
           <button type="button" className="ticket" onClick={showMore} disabled={loadingMore} aria-busy={loadingMore}>
-            <TicketFace icon="more" kicker={t("faltam {n}", { n: page.total - page.readings.length })}>{t("mostrar mais")}</TicketFace>
+            <TicketFace icon="more" kicker={t("faltam {n}", { n: list.total - list.readings.length })}>{t("mostrar mais")}</TicketFace>
           </button>
         </div>
       )}
       </div>
-      <Spike readings={page?.readings ?? []} total={page?.total ?? 0} filtered={filtered} loading={!page} />
+      <Spike readings={list?.readings ?? []} total={list?.total ?? 0} filtered={filtered} loading={!list} />
     </main>
   );
 }

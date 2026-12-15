@@ -115,7 +115,7 @@ code { overflow-wrap: anywhere; } /* a path or an address breaks rather than wid
 .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 0 0 16px; }
 .field {
   font: inherit; font-size: 13px; color: var(--ink); background: var(--slip);
-  border: 1.5px solid var(--line); padding: 8px 10px; border-radius: 0; min-width: 0;
+  border: 1.5px solid var(--muted); padding: 8px 10px; border-radius: 0; min-width: 0;
 }
 .field:focus { outline: none; border-color: var(--ink); }
 .field.grow { flex: 1 1 260px; }
@@ -162,7 +162,7 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .panels .panel:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
 @media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
 .panel { background: var(--slip); box-shadow: var(--shadow); padding: 22px 24px 24px; margin: 0 0 24px; }
-.panels .panel { margin: 0; }
+.panels .panel { margin: 0; min-width: 0; }
 .panel h2 { margin: 0 0 16px; font: italic 400 26px/1 var(--serif); }
 
 /* horizontal bars: name, a thin bar, the value; one hue (magnitude, not identity) */
@@ -182,9 +182,24 @@ a.ledger-row:hover { background: var(--paper-deep); }
 @media (max-width: 560px) { .hbar { grid-template-columns: minmax(0, 1fr) 96px; } .hbar-track { grid-column: 1 / -1; grid-row: 2; } }
 
 /* vertical bars by month */
-.vbars { display: grid; grid-template-columns: repeat(var(--n), minmax(18px, 1fr)); gap: 6px; height: 240px; align-items: end; overflow-x: auto; }
+.vbars { display: grid; grid-template-columns: repeat(var(--n), minmax(18px, 1fr)); gap: 6px; height: 240px; align-items: end; overflow-x: auto; container-type: inline-size; }
 .vbar { height: 100%; display: grid; grid-template-rows: 22px 1fr 20px; gap: 6px; align-items: end; position: relative; padding: 0; }
-.vbar-value { font-size: 11.5px; text-align: center; white-space: nowrap; color: var(--ink); }
+.vbar-value { align-self: stretch; display: flex; align-items: flex-end; justify-content: center; font-size: 10.5px; white-space: nowrap; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.vbar.top .vbar-value { color: var(--stamp); font-weight: 600; }
+/* Every bar says its amount. When the bars are too narrow for it (how many there
+   are, data-crowding, against the chart's width) the figures stand upright. */
+@container (max-width: 1010px) {
+  .vbars[data-crowding="lots"] .vbar { grid-template-rows: 54px 1fr 20px; }
+  .vbars[data-crowding="lots"] .vbar-value span { writing-mode: vertical-rl; transform: rotate(180deg); }
+}
+@container (max-width: 680px) {
+  .vbars[data-crowding="many"] .vbar { grid-template-rows: 54px 1fr 20px; }
+  .vbars[data-crowding="many"] .vbar-value span { writing-mode: vertical-rl; transform: rotate(180deg); }
+}
+@container (max-width: 340px) {
+  .vbars[data-crowding="some"] .vbar { grid-template-rows: 54px 1fr 20px; }
+  .vbars[data-crowding="some"] .vbar-value span { writing-mode: vertical-rl; transform: rotate(180deg); }
+}
 .vbar-track { height: 100%; position: relative; border-bottom: 1.5px solid var(--line); }
 .vbar-track i { position: absolute; left: 18%; right: 18%; bottom: 0; height: var(--h); background: var(--ink); border-radius: 4px 4px 0 0; }
 .vbar:hover .vbar-track i { background: var(--stamp); }
@@ -211,7 +226,12 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .batch-actions { margin: 2px 0 26px; }
 .history-exports { margin: 0 0 24px; }
 /* the queue's controls: smaller stubs, at the end of the row */
-.batch-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+.batch-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; }
+.batch-paused { font-size: 13px; }
+/* "a parar…": still the same button (the focus stays), but it does nothing more */
+.ticket[aria-disabled="true"] { opacity: .6; cursor: default; pointer-events: none; }
+/* a view's title takes the focus after a move (usePageState.ts): no ring for that */
+main h1[tabindex="-1"]:focus { outline: none; }
 @media (max-width: 600px) { .batch-controls { margin-left: 0; } }
 
 /* ---------- tickets: the app's buttons (components/Ticket.tsx) ----------
@@ -597,6 +617,11 @@ a.ledger-row:hover { background: var(--paper-deep); }
 .month-open { margin-top: 22px; padding-top: 18px; border-top: 1.5px dashed var(--line); animation: month-open .35s cubic-bezier(.2, 1.2, .4, 1); }
 .month-open-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .month-open-head h3 { margin: 0; font: italic 400 26px/1 var(--serif); }
+.month-open-head h3 small { font: 400 13px/1.4 var(--mono); font-style: normal; color: var(--ink-soft); }
+/* a new period on its way: the old figures stay, dimmed (SpendingPage) */
+.spending.loading .kpis, .spending.loading .panels { opacity: .45; transition: opacity .2s .15s; }
+.spending-wait p::after { content: "▍"; margin-left: 2px; color: var(--stamp); animation: blink 1s steps(2) infinite; }
+@media (prefers-reduced-motion: reduce) { .spending.loading .kpis, .spending.loading .panels { transition: none; } .spending-wait p::after { animation: none; } }
 @keyframes month-open { from { opacity: 0; transform: translateY(-10px); } }
 @media (prefers-reduced-motion: reduce) { .month-open { animation: none; } }
 

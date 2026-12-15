@@ -1,5 +1,5 @@
 // The app's frame: the header on every view, then the view for the URL.
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { DropAnywhere } from "./components/DropAnywhere";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -9,6 +9,7 @@ import { HistoryPage } from "./components/views/HistoryPage";
 import { ReadingPage } from "./components/views/ReadingPage";
 import { SettingsPage } from "./components/views/SettingsPage";
 import { SpendingPage } from "./components/views/SpendingPage";
+import { useRouteFocus } from "./components/views/usePageState";
 import { ArchiveProvider } from "./context/Archive";
 import { BatchProvider } from "./context/Batch";
 import { ServerProvider, useServer } from "./context/Server";
@@ -29,6 +30,12 @@ function AppDownNotice() {
   );
 }
 
+/** Focus follows a move to another view (components/views/usePageState.ts). */
+function RouteFocus() {
+  useRouteFocus(useLocation().pathname);
+  return null;
+}
+
 export function App() {
   return (
     <LanguageProvider>
@@ -40,6 +47,7 @@ export function App() {
             <Header />
             <AppDownNotice />
             <DropAnywhere />
+            <RouteFocus />
             <Routes>
               <Route path="/" element={<ReadPage />} />
               <Route path="/historico" element={<HistoryPage />} />

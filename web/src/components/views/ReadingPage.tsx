@@ -1,5 +1,5 @@
 // One reading from the history: its photo (with the loupe), the printed slip
-// (editable, saved as you type), and copy, CSV and delete.
+// (editable, saved as you type), and copy, CSV and delete (with a few seconds to undo).
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useArchive } from "../../context/Archive";
@@ -13,7 +13,10 @@ import { Photo } from "../read/Photo";
 import { Printer } from "../read/Printer";
 import { Slip } from "../read/Slip";
 import { useDebouncedEdit } from "../read/useDebouncedEdit";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
+
+/** How long "desfazer" is offered before a deleted reading is really deleted. */
+const UNDO_MS = 6000;
 
 export function ReadingPage() {
   usePageState("done");
@@ -21,7 +24,7 @@ export function ReadingPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const t = useT();
-  const { keep, remove } = useArchive();
+  const { keep, removeLater } = useArchive();
   const [reading, setReading] = useState<Reading | null>(null);
   const [error, setError] = useState("");
   const [printed, setPrinted] = useState(false);
@@ -39,6 +42,8 @@ export function ReadingPage() {
 
   const save = useCallback((updated: Reading) => keep(updated), [keep]);
   const edit = useDebouncedEdit(setReading, save);
+  const company = reading?.fields.company || "";
+  useRouteTitle(reading ? (company ? t("Fatura de {company}", { company }) : t("Fatura")) : "");
 
   if (error) {
     return <main className="page"><p className="err">{error}</p><Link to="/historico">{t("← voltar ao histórico")}</Link></main>;
@@ -48,6 +53,7 @@ export function ReadingPage() {
   const src = reading.has_photo ? api.photoUrl(reading.id) : api.thumbSrc(reading);
   return (
     <main className="desk">
+      <h1 className="visually-hidden" tabIndex={-1}>{company ? t("Fatura de {company}", { company }) : t("Fatura")}</h1>
       <section className="stage">
         {src ? <Photo src={src} state="done" caption={<><span>{reading.name}</span><span>{t("lida a {day}", { day: dayLabel(reading.when.slice(0, 10)) })}</span></>} />
           : <div className="no-photo"><p>{t("Sem foto guardada.")}</p><small>{t("As faturas lidas antes do histórico guardavam só os dados.")}</small></div>}
@@ -62,10 +68,13 @@ export function ReadingPage() {
           <nav className="actions">
             <button type="button" onClick={() => void copyJson(reading).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
             <button type="button" onClick={() => downloadCsv(reading)}>{t("descarregar csv")}</button>
-            <button type="button" onClick={async () => {
-              if (!window.confirm(t("Apagar a fatura de {company} do histórico?", { company: reading.fields.company || t("emitente desconhecido") }))) return;
-              edit.cancel(); // an edit saved after the delete would bring the reading back
-              if (await remove(reading.id)) { toast(t("Fatura apagada")); navigate("/historico"); }
+            <button type="button" onClick={() => {
+              // Back to the history at once, without it; it is deleted UNDO_MS later,
+              // unless undone (an edit not saved yet is saved on the way out, well before).
+              let undo = () => {};
+              const close = toast(t("Fatura apagada"), { duration: 0, action: { label: t("desfazer"), run: () => undo() } });
+              undo = removeLater(reading.id, UNDO_MS, close);
+              navigate("/historico");
             }}>{t("apagar")}</button>
           </nav>
         )}

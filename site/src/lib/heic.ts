@@ -28,7 +28,7 @@ export async function isHeif(file: File): Promise<boolean> {
 export async function asJpeg(file: File): Promise<File | null> {
   if (!(await isHeif(file))) return file;
   try {
-    const { heicTo } = await import("heic-to");
+    const { heicTo } = await import("heic-to/csp");
     // libheif applies the photo's rotation, so the JPEG is already upright.
     const jpeg = await heicTo({ blob: file, type: "image/jpeg", quality: 0.92 });
     const name = `${file.name.replace(HEIF_NAME, "") || "foto"}.jpg`;

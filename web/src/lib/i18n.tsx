@@ -38,6 +38,8 @@ const EN: Record<string, string> = {
   "ou com": "or with", ", que arranca também esta página. A página volta sozinha.": ", which also starts this page. The page comes back by itself.",
   "Sem ligação ao site.": "No connection to the site.", "Verifica a internet; a página volta sozinha.": "Check the internet; the page comes back by itself.",
   "O computador com o modelo está desligado.": "The computer with the model is off.",
+  "Sem ligação. Verifica a internet e tenta outra vez.": "No connection. Check the internet and try again.",
+  "Fechar a mensagem": "Close the message",
   "O histórico e as despesas funcionam; para ler faturas, liga-o e corre": "History and spending still work; to read invoices, switch it on and run",
   // the history (shared)
   "Não guardei no histórico: {error}": "Not saved to the history: {error}", "Não guardei no histórico.": "Not saved to the history.",
@@ -70,6 +72,8 @@ const EN: Record<string, string> = {
   "não deu · outra vez": "didn't work · again", "próxima": "next", "tentar outra foto": "try another photo",
   "ler outra fatura": "read another invoice", "tirar outra foto": "take another photo", "fotografar outra": "photograph another",
   "JSON copiado": "JSON copied", "copiar json": "copy json", "descarregar csv": "download csv",
+  "o modelo não está ligado · liga-o e tenta de novo": "the model is not on · switch it on and try again",
+  "tentar de novo": "try again",
   // the photo
   "arrasta o dedo na foto · toca na lupa para a largar": "drag your finger over the photo · tap the loupe to put it down",
   "roda para mais ou menos zoom · Esc ou L para largar a lupa": "scroll for more or less zoom · Esc or L to put the loupe down",
@@ -85,6 +89,8 @@ const EN: Record<string, string> = {
   "A soma dos artigos é igual ao total": "The items add up to the total", "confere": "adds up",
   "A soma dos artigos não é igual ao total (descontos ou uma linha mal lida)": "The items don't add up to the total (discounts, or a misread line)",
   "não bate": "doesn't add up", "soma {sum}": "sum {sum}",
+  "usar a soma como total": "use the sum as the total", "Não bate: usar a soma, {sum}, como total": "Doesn't add up: use the sum, {sum}, as the total",
+  "talão impresso": "printed receipt", "a guardar…": "saving…", "guardado": "saved", "não guardado · tentar de novo": "not saved · try again",
   "campo": "field", "valor": "value", "artigo": "item", "quantidade": "quantity", "categoria": "category",
   // how it works, under the empty reading page
   "como funciona": "how it works", "Uma foto": "One photo", "Lida pelo modelo": "Read by the model",
@@ -111,6 +117,7 @@ const EN: Record<string, string> = {
   "data da fatura, recentes primeiro": "invoice date, newest first", "data da fatura, antigas primeiro": "invoice date, oldest first",
   "valor, maiores primeiro": "amount, largest first", "emitente, A a Z": "seller, A to Z", "lidas recentemente": "recently read",
   "Histórico": "History", "{n} fatura": "{n} invoice", "{n} faturas": "{n} invoices", " encontrada": " found", " encontradas": " found",
+  "procurar emitente, NIF, número, artigo…": "search seller, tax ID, number, item…",
   "procurar emitente, NIF, artigo…": "search seller, tax ID, item…", "Procurar": "Search", "Categoria": "Category",
   "todas as categorias": "all categories", "de": "from", "a": "to", "Ordenar": "Sort", "limpar filtros": "clear filters",
   "exportar csv": "export csv", "csv com artigos": "csv with items", "Nada encontrado com estes filtros.": "Nothing found with these filters.",
@@ -124,6 +131,7 @@ const EN: Record<string, string> = {
   "← histórico": "← history", "lida com": "read with", " em {s}": " in {s}", "apagar": "delete",
   "Apagar a fatura de {company} do histórico?": "Delete the invoice from {company} from the history?",
   "emitente desconhecido": "an unknown seller", "Fatura apagada": "Invoice deleted",
+  "desfazer": "undo", "Fatura": "Invoice", "Fatura de {company}": "Invoice from {company}",
   // batch
   "à espera": "waiting", "a ler…": "reading…", "lida": "read", "erro": "error", "Ler em lote": "Read in batch",
   "Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.": "Several photos at once: they are read four at a time and kept in the history.",
@@ -147,13 +155,17 @@ const EN: Record<string, string> = {
   "várias fotos": "many photos", "de uma vez": "at once", "quatro a quatro": "four by four",
   "lidas ao mesmo tempo": "read side by side", "no histórico": "in the history", "ficam guardadas": "kept there",
   "O servidor do modelo não está a correr: escolhe um modelo no menu de cima.": "The model server is not running: pick a model in the menu at the top.",
+  "JPG, PNG, WebP ou HEIC": "JPG, PNG, WebP or HEIC", "a parar…": "stopping…", "pausado: {error}": "paused: {error}",
+  "limpar as lidas": "clear the read ones", "As que ainda não foram lidas ficam na lista": "The ones not read yet stay in the list",
+  "1 foto ignorada (não é imagem ou tem mais de 25 MB)": "1 photo skipped (not an image, or over 25 MB)",
+  "{n} fotos ignoradas (não são imagens ou têm mais de 25 MB)": "{n} photos skipped (not images, or over 25 MB)",
   // spending
   "este mês": "this month", "mês passado": "last month", "3 meses": "3 months", "este ano": "this year", "tudo": "all",
   "escolher…": "choose…", "Despesas": "Spending", "de {from} a {to}": "from {from} to {to}", "todas as faturas": "all invoices",
   "Período": "Period", "Sem faturas neste período.": "No invoices in this period.", "ver tudo": "see all",
   "ler uma fatura →": "read an invoice →", "gasto": "spent", "faturas": "invoices", "média por fatura": "average per invoice",
   "iva pago": "vat paid", "por categoria": "by category", "por ano": "by year", "por mês": "by month",
-  "onde gastas mais": "where you spend most",
+  "onde gastas mais": "where you spend most", "a somar as faturas…": "adding up the invoices…",
   // settings
   "Definições": "Settings", "leitura": "reading", "ler os artigos": "read the items",
   "as linhas compradas, com categoria; mais 5 a 10 s por fatura": "the lines bought, each with a category; 5 to 10 s more per invoice",

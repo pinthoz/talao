@@ -10,7 +10,7 @@ import type { Stats } from "../../lib/types";
 import { CategoryIcon, TicketIcon } from "../icons";
 import { DateField } from "../DateField";
 import { PeriodTicket } from "../Ticket";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
 
 type Preset = "month" | "last-month" | "3-months" | "year" | "all" | "custom";
 const PRESETS: { value: Preset; label: string }[] = [
@@ -56,6 +56,10 @@ function readSaved(): { preset?: Preset; custom?: [string, string]; openMonth?: 
 
 const pct = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "0%");
 const width = (value: number, max: number) => ({ "--w": `${max ? Math.max(1.5, (value / max) * 100) : 0}%` } as CSSProperties);
+/** On a bar, whole euros: 312.40 -> "312 €" (euro() is in Portuguese format too). */
+const euroShort = (value: number) => `${Math.round(value).toLocaleString("pt-PT")}\u00a0€`;
+/** How crowded the bars are: the stylesheet turns their figures upright when they do not fit. */
+const crowding = (n: number) => (n > 12 ? "lots" : n > 6 ? "many" : n > 3 ? "some" : "few");
 
 /**
  * A single month has nothing to compare with, so instead of one lonely bar it
@@ -106,6 +110,7 @@ function MonthCalendar({ month, days, onDay }: {
 export function SpendingPage() {
   usePageState();
   const t = useT();
+  useRouteTitle(t("Despesas"));
   const navigate = useNavigate();
   const { version } = useArchive();
   const saved = useMemo(readSaved, []);
@@ -113,13 +118,17 @@ export function SpendingPage() {
   const [custom, setCustom] = useState<[string, string]>(saved.custom ?? range("3-months"));
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState("");
+  // While a period's figures are on their way, the old ones stay, dimmed.
+  const [loading, setLoading] = useState(true);
   const [from, to] = preset === "custom" ? custom : range(preset);
 
   useEffect(() => {
     let live = true;
+    setLoading(true);
     api.getStats(from, to)
       .then((result) => { if (live) { setStats(result); setError(""); } })
-      .catch((failure: Error) => { if (live) setError(failure.message); });
+      .catch((failure: Error) => { if (live) setError(failure.message); })
+      .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [from, to, version]);
 
@@ -183,15 +192,18 @@ export function SpendingPage() {
       : { date_from: `${y}-01-01`, date_to: `${y}-12-31` };
   };
   const columnLabel = (key: string, short = false) => (key.length === 4 ? key : monthLabel(key, short));
+  const columnTip = (row: { key: string; total: number; count: number }) =>
+    `${columnLabel(row.key)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`;
+  const opened = columns.find((row) => row.key === openMonth);
 
   const maxCategory = Math.max(0, ...(stats?.by_category.map((row) => row.total) ?? []));
   const maxMonth = Math.max(0, ...columns.map((row) => row.total));
   const maxCompany = Math.max(0, ...(stats?.top_companies.map((row) => row.total) ?? []));
 
   return (
-    <main className="page spending">
+    <main className={`page spending${loading && stats ? " loading" : ""}`} aria-busy={loading}>
       <header className="page-head">
-        <h1>{t("Despesas")}</h1>
+        <h1 tabIndex={-1}>{t("Despesas")}</h1>
         {/* The period as a travel ticket; "all" spans the first to the last invoice. */}
         {from && to ? <PeriodTicket from={from} to={to} />
           : !from && !to && stats?.first_date && stats.last_date ? <PeriodTicket from={stats.first_date} to={stats.last_date} />
@@ -214,6 +226,7 @@ export function SpendingPage() {
       </div>
 
       {error && <p className="err">{error}</p>}
+      {!stats && !error && <div className="empty-note spending-wait"><p>{t("a somar as faturas…")}</p></div>}
       {stats && stats.count === 0 && (
         <div className="empty-note"><p>{t("Sem faturas neste período.")} {preset !== "all" && (
           <span className="ticket-row inline">
@@ -255,22 +268,24 @@ export function SpendingPage() {
             ) : (
             <section className="panel">
               <h2>{yearly ? t("por ano") : t("por mês")}</h2>
-              <div className="vbars" style={{ "--n": columns.length } as CSSProperties}>
+              <div className="vbars" data-crowding={crowding(columns.length)} style={{ "--n": columns.length } as CSSProperties}>
                 {columns.map((row) => (
                   <button key={row.key} type="button" className={`vbar${row.total === maxMonth ? " top" : ""}${row.key === openMonth ? " open" : ""}`}
                     aria-expanded={yearly ? undefined : row.key === openMonth}
                     onClick={() => (yearly ? history(columnRange(row.key)) : setOpenMonth(row.key === openMonth ? "" : row.key))}
-                    data-tip={`${columnLabel(row.key)}: ${euro(row.total)} · ${t(row.count === 1 ? "{n} fatura" : "{n} faturas", { n: row.count })}`}>
-                    <span className="vbar-value">{row.total === maxMonth ? euro(row.total) : ""}</span>
+                    data-tip={columnTip(row)} aria-label={columnTip(row)}>
+                    <span className="vbar-value" aria-hidden="true"><span>{euroShort(row.total)}</span></span>
                     <span className="vbar-track"><i style={{ "--h": `${maxMonth ? Math.max(row.total ? 2 : 0, (row.total / maxMonth) * 100) : 0}%` } as CSSProperties} /></span>
-                    <span className="vbar-label">{columnLabel(row.key, true)}</span>
+                    <span className="vbar-label" aria-hidden="true">{columnLabel(row.key, true)}</span>
                   </button>
                 ))}
               </div>
               {openMonth && !yearly && (
                 <div className="month-open">
                   <div className="month-open-head">
-                    <h3>{monthLabel(openMonth)}</h3>
+                    <h3>{monthLabel(openMonth)}{opened && (
+                      <small> · {euro(opened.total)} · {t(opened.count === 1 ? "{n} fatura" : "{n} faturas", { n: opened.count })}</small>
+                    )}</h3>
                     <span className="ticket-row inline">
                       <button type="button" className="ticket quiet" onClick={() => history(columnRange(openMonth))}><TicketIcon name="history" />{t("ver no histórico")}</button>
                       <button type="button" className="ticket quiet" onClick={() => setOpenMonth("")}><TicketIcon name="close" />{t("fechar")}</button>

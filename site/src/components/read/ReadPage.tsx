@@ -14,7 +14,7 @@ import { useTouch } from "../../lib/pointer";
 import { openPhoto } from "../../lib/image";
 import { useT } from "../../lib/i18n";
 import { sound } from "../../lib/sound";
-import type { ReadState, Reading } from "../../lib/types";
+import type { ReadState, Reading, ServerStatus } from "../../lib/types";
 import { useNavigate } from "@/lib/router";
 import { useDebouncedEdit } from "./useDebouncedEdit";
 import { CameraIcon } from "../icons";
@@ -28,6 +28,21 @@ import { Printer } from "./Printer";
 import { Slip } from "./Slip";
 
 interface Shown { src: string; caption: ReactNode }
+
+/** The model cannot read now: its server is not running or (on the site) the
+ *  computer that runs it cannot be reached. Not while it switches models. */
+const modelDown = (status: ServerStatus | null) =>
+  Boolean(status && !status.switching && (status.reachable === false || !status.server_running));
+
+/** The seconds since `started`, ticking: only this re-renders every 100 ms. */
+function Elapsed({ started }: { started: number }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(performance.now()), 100);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <>{seconds(Math.max(0, now - started) / 1000)}</>;
+}
 
 export function ReadPage() {
   const toast = useToast();
@@ -52,7 +67,12 @@ export function ReadPage() {
   const stateRef = useRef(state);
   // A HEIC photo being turned into JPEG, before the reading starts.
   const converting = useRef(false);
+  // The last photo given, for "tentar de novo" after an error.
+  const lastFile = useRef<File | null>(null);
   stateRef.current = state;
+  const edit = useDebouncedEdit(setCurrent, keep);
+  const saveNew = edit.save;
+  const touch = useTouch();
 
   // The stylesheet reads the page's state from <body data-state>.
   useEffect(() => {
@@ -104,27 +124,39 @@ export function ReadPage() {
     }
     if (!ACCEPTED_TYPES.includes(file.type)) { toast(t("Usa uma foto JPG, PNG ou WebP."), "error"); return; }
     if (file.size > MAX_IMAGE_BYTES) { toast(t("A imagem tem mais de 25 MB."), "error"); return; }
+    lastFile.current = picked;
     const name = file.name || t("imagem colada");
-    showPhoto(URL.createObjectURL(file), <><span>{name}</span><span>{Math.round(file.size / 1024)} KB</span></>);
+    const caption = <><span>{name}</span><span>{Math.round(file.size / 1024)} KB</span></>;
+    // The model is off (as last polled, and still so now): no scanner, just say so.
+    if (modelDown(status)) {
+      converting.current = true; // no second photo while this is asked
+      const now = await api.getStatus().catch(() => null).finally(() => { converting.current = false; });
+      if (now) void refresh();
+      if (now && modelDown(now)) {
+        showPhoto(URL.createObjectURL(file), caption);
+        setCurrent(null);
+        setState("error");
+        stateRef.current = "error";
+        setLine(() => <span className="err">{t("o modelo não está ligado · liga-o e tenta de novo")}</span>);
+        setAnnounce(t("o modelo não está ligado · liga-o e tenta de novo"));
+        return;
+      }
+    }
+    showPhoto(URL.createObjectURL(file), caption);
     setCurrent(null);
     setState("reading");
     stateRef.current = "reading";
     setAnnounce(t("A ler a fatura…"));
     const started = performance.now();
     // The server turns a landscape photo upright before reading it.
-    let landscape = false;
-    const tick = () => {
-      const elapsed = (performance.now() - started) / 1000;
-      setLine(() => <>
-        {landscape ? t("foto na horizontal: a endireitar · ") : ""}{withItems ? t("a ler campos e artigos com") : t("a ler com")} <b>{served?.name ?? t("o modelo")}</b> · {seconds(elapsed)}
-      </>);
-    };
-    tick();
-    const timer = window.setInterval(tick, 100);
+    const readingLine = (landscape: boolean) => setLine(() => <>
+      {landscape ? t("foto na horizontal: a endireitar · ") : ""}{withItems ? t("a ler campos e artigos com") : t("a ler com")} <b>{served?.name ?? t("o modelo")}</b> · <Elapsed started={started} />
+    </>);
+    readingLine(false);
     // Decoded once: the upload (smaller, if the photo is large), the orientation,
     // the thumbnail, the upright view and the photo kept all come from it.
     const opened = await openPhoto(file);
-    landscape = opened?.landscape ?? false;
+    if (opened?.landscape) readingLine(true);
     let keeping = false;
     try {
       const result = await api.extract(opened?.upload ?? file, withItems);
@@ -135,7 +167,6 @@ export function ReadPage() {
       ]);
       const reading: Reading = { id: `${Date.now()}`, when: new Date().toISOString(), name, thumb, ...result };
       if (upright) showPhoto(upright, <><span>{name}</span><span>{t("endireitada · {turn}", { turn: turnLabel(rotation) })}</span></>);
-      window.clearInterval(timer);
       setState("done");
       setLine(() => <>
         {t("lido em")} <b>{seconds(result.seconds.total)}</b>
@@ -147,9 +178,8 @@ export function ReadPage() {
       // it or after it, never before (the history queues the saves of one reading).
       const kept = opened?.photo(rotation);
       keeping = true;
-      void keep(reading, kept).finally(() => opened?.close());
+      void saveNew(reading, kept).finally(() => opened?.close());
     } catch (error) {
-      window.clearInterval(timer);
       setState("error");
       const message = error instanceof Error ? error.message : "";
       setLine(() => <span className="err">{message || t("Erro ao ler a fatura.")}</span>);
@@ -158,7 +188,16 @@ export function ReadPage() {
     } finally {
       if (!keeping) opened?.close();
     }
-  }, [status?.switching, served, withItems, toast, t, showPhoto, print, keep, refresh, setLine]);
+  }, [status, served, withItems, toast, t, showPhoto, print, saveNew, refresh, setLine]);
+
+  // After an error the focus goes to the next photo's button (the inputs it was on
+  // went away while it read), unless it is somewhere already.
+  useEffect(() => {
+    if (state !== "error") return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    document.getElementById(touch ? "nextCamera" : "nextInput")?.focus({ preventScroll: true });
+  }, [state, touch]);
 
   // A photo dropped on another view comes here to be read.
   const tookHandover = useRef(false);
@@ -207,9 +246,6 @@ export function ReadPage() {
     };
   }, []);
 
-  const edit = useDebouncedEdit(setCurrent, keep);
-  const touch = useTouch();
-
   // The next invoice: straight to the file picker (the camera on a phone, with the
   // gallery as a stub under it), from the finished slip or after an error.
   const showNext = (state === "done" && printed) || state === "error";
@@ -234,8 +270,11 @@ export function ReadPage() {
           <span className="only-touch">{state === "error" ? t("tirar outra foto") : t("fotografar outra")}</span>
         </span>
       </label>
-      {(touch || (current && state === "done")) && (
+      {(touch || (current && state === "done") || (state === "error" && lastFile.current)) && (
         <div className="next-tools">
+          {state === "error" && lastFile.current && (
+            <button type="button" onClick={() => readNext(lastFile.current ?? undefined)}>{t("tentar de novo")}</button>
+          )}
           {touch && <label htmlFor="nextInput">{t("da galeria")}</label>}
           {current && state === "done" && <>
             <button type="button" onClick={() => void copyJson(current).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
@@ -261,7 +300,7 @@ export function ReadPage() {
           <div className="feed">
             {current && (
               <Slip key={current.id} reading={current} printKey={printKey} onEdit={edit}
-                onPrinted={() => setPrinted(true)} />
+                onPrinted={() => setPrinted(true)} focusWhenPrinted />
             )}
           </div>
         </aside>

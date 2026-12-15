@@ -5,9 +5,13 @@
 // photo kept in the history and the upright photo shown. JPEGs are encoded with
 // toBlob / convertToBlob, which do not hold up the page as toDataURL does.
 
-/** Photos larger than this are re-encoded as JPEG before they are sent (a 12 MP
- *  phone photo is 3–8 MB; the model reads 2560 px as well as the original). */
-export const SHRINK_ABOVE = 4 * 1024 * 1024;
+/** Photos larger than this, or wider than UPLOAD_SIDE, are re-encoded as JPEG
+ *  before they are sent (a 12 MP phone photo is 3–8 MB). The model reads at most
+ *  about 1 MP (app/engine.py MAX_PIXELS) of the receipt cropped from the photo,
+ *  so 2560 px on the long side reads as well as the original. */
+export const SHRINK_ABOVE = 1.5 * 1024 * 1024;
+/** A re-encoded copy must stay under this (the site takes bodies up to 4.5 MB). */
+const UPLOAD_MAX = 4 * 1024 * 1024;
 const UPLOAD_SIDE = 2560;
 const VIEW_SIDE = 2400;
 const PHOTO_SIDE = 1600;
@@ -83,10 +87,12 @@ export interface OpenedPhoto {
 export async function openPhoto(file: Blob): Promise<OpenedPhoto | null> {
   let kept: Surface;
   let landscape: boolean;
+  let oversize: boolean;
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
     try {
       landscape = bitmap.width > bitmap.height;
+      oversize = Math.max(bitmap.width, bitmap.height) > UPLOAD_SIDE;
       // Kept at the largest size any use needs, so the full decode can go at once.
       kept = draw(bitmap, bitmap.width, bitmap.height, 0, UPLOAD_SIDE);
     } finally {
@@ -96,11 +102,13 @@ export async function openPhoto(file: Blob): Promise<OpenedPhoto | null> {
     return null;
   }
 
+  // The 2560 px copy is already decoded: sent instead of the file whenever it is
+  // smaller (the file stays when it is the smaller of the two).
   let upload: Blob = file;
-  if (file.size > SHRINK_ABOVE) {
+  if (oversize || file.size > SHRINK_ABOVE) {
     for (const quality of [0.9, 0.8, 0.7]) {
       const blob = await encode(kept, quality);
-      if (blob && blob.size <= SHRINK_ABOVE) { upload = blob; break; }
+      if (blob && blob.size <= UPLOAD_MAX) { if (blob.size < file.size) upload = blob; break; }
     }
   }
 

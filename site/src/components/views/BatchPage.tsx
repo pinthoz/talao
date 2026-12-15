@@ -11,7 +11,7 @@ import { euro, seconds } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { CategoryIcon, TicketIcon, UploadIcon } from "../icons";
 import { CouponStrip, TicketFace } from "../Ticket";
-import { usePageState } from "./usePageState";
+import { usePageState, useRouteTitle } from "./usePageState";
 
 const STATE_LABEL: Record<JobState, string> = { waiting: "à espera", reading: "a ler…", done: "lida", error: "erro" };
 const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replace(",", ".")) || 0;
@@ -19,8 +19,9 @@ const amountOf = (text: string) => Number((text || "").replace(/\./g, "").replac
 export function BatchPage() {
   usePageState();
   const t = useT();
+  useRouteTitle(t("Ler em lote"));
   const { status } = useServer();
-  const { jobs, running, add, stopAfterThis, resume, retryFailed, clear } = useBatch();
+  const { jobs, running, stopping, paused, add, stopAfterThis, resume, retryFailed, clear } = useBatch();
 
   // Drop anywhere on the page.
   useEffect(() => {
@@ -45,7 +46,7 @@ export function BatchPage() {
   return (
     <main className="page batch">
       <header className="page-head">
-        <h1>{t("Ler em lote")}</h1>
+        <h1 tabIndex={-1}>{t("Ler em lote")}</h1>
         <CouponStrip label={t("Várias fotos de uma vez: são lidas quatro de cada vez e ficam no histórico.")} coupons={[
           { icon: "photos", title: t("várias fotos"), hint: t("de uma vez") },
           { mark: "4×", title: t("quatro a quatro"), hint: t("lidas ao mesmo tempo") },
@@ -53,12 +54,12 @@ export function BatchPage() {
         ]} />
       </header>
 
-      <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/*"
+      <input type="file" id="batchInput" className="visually-hidden" multiple accept="image/*,.heic,.heif"
         onChange={(event) => { add(event.target.files); event.target.value = ""; }} />
       <label className="batch-drop" htmlFor="batchInput">
         <UploadIcon />
         <span className="blank-title">{t("Larga aqui as fotos")}</span>
-        <span className="blank-hint">{t("ou")} <u>{t("escolhe várias")}</u> · {t("JPG, PNG ou WebP")}</span>
+        <span className="blank-hint">{t("ou")} <u>{t("escolhe várias")}</u> · {t("JPG, PNG, WebP ou HEIC")}</span>
       </label>
 
       {jobs.length > 0 && (
@@ -88,13 +89,25 @@ export function BatchPage() {
               </Link>
             )}
             <span className="batch-controls">
-              {running && <button type="button" className="ticket quiet" onClick={stopAfterThis}><TicketIcon name="pause" />{t("parar depois destas")}</button>}
+              {/* One button while it stops, so the focus stays on it. */}
+              {running && (
+                <button type="button" className="ticket quiet" onClick={stopAfterThis} aria-disabled={stopping || undefined}>
+                  <TicketIcon name="pause" />{stopping ? t("a parar…") : t("parar depois destas")}
+                </button>
+              )}
+              {!running && waiting > 0 && paused && <span className="batch-paused err">{t("pausado: {error}", { error: paused })}</span>}
               {!running && waiting > 0 && <button type="button" className="ticket quiet" onClick={resume}><TicketIcon name="play" />{t("continuar")}</button>}
               {!running && failed > 0 && <button type="button" className="ticket quiet" onClick={retryFailed}><TicketIcon name="play" />{t("tentar de novo as {n} com erro", { n: failed })}</button>}
-              {!running && <button type="button" className="ticket quiet" onClick={clear}><TicketIcon name="clear" />{t("limpar a lista")}</button>}
+              {/* The photos still waiting live only in this page: clearing keeps them. */}
+              {!running && (waiting === 0 || done.length > 0) && (
+                <button type="button" className="ticket quiet" onClick={clear}
+                  title={waiting > 0 ? t("As que ainda não foram lidas ficam na lista") : undefined}>
+                  <TicketIcon name="clear" />{waiting > 0 ? t("limpar as lidas") : t("limpar a lista")}
+                </button>
+              )}
             </span>
           </div>
-          {status && !status.server_running && <p className="err">{t("O servidor do modelo não está a correr: escolhe um modelo no menu de cima.")}</p>}
+          {status && !status.server_running && <p className="err">{t("O servidor do modelo não está a correr: liga o computador do modelo e carrega em continuar.")}</p>}
           <ol className="ledger batch-list">
             {jobs.map((job) => {
               const reading = job.reading;

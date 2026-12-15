@@ -2,6 +2,7 @@
 // The views' frame in the browser: settings, the model on the computer, the
 // history, the header. The views read localStorage and window, so they only
 // render in the browser (the server sends the empty frame).
+import { usePathname } from "next/navigation";
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { AccountContext, type Account } from "../context/Account";
 import { ArchiveProvider } from "../context/Archive";
@@ -13,6 +14,7 @@ import { LanguageProvider, useT } from "../lib/i18n";
 import { DropAnywhere } from "./DropAnywhere";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
+import { useRouteFocus } from "./views/usePageState";
 
 function Notices() {
   const { appDown, status } = useServer();
@@ -31,6 +33,12 @@ function Notices() {
   return null;
 }
 
+/** Focus follows a move to another view (views/usePageState.ts). */
+function RouteFocus() {
+  useRouteFocus(usePathname() ?? "/");
+  return null;
+}
+
 export function Shell({ account, children }: { account: Account; children: ReactNode }) {
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
@@ -46,6 +54,7 @@ export function Shell({ account, children }: { account: Account; children: React
               <Header />
               <Notices />
               <DropAnywhere />
+              <RouteFocus />
               <Suspense fallback={null}>{children}</Suspense>
               <Footer />
             </BatchProvider>

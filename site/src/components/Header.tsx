@@ -92,7 +92,7 @@ export function Header() {
   return (
     <header className={`bar${open ? " menu-open" : ""}`}>
       <Link className="mark" to="/" aria-label={t("talão, início")}>
-        <img className="mark-logo" src="/logo.png" alt="" width={40} height={40} />
+        <img className="mark-logo" src="/logo-80.png" alt="" width={40} height={40} />
         <span className="mark-word">talão<span className="mark-dot">.</span></span>
       </Link>
       <button ref={button} className="menu-toggle tool" type="button" aria-expanded={open} aria-controls="bar-menu"

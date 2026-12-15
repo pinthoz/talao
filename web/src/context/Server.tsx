@@ -43,10 +43,12 @@ export function ServerProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await api.getStatus());
+      const next = await api.getStatus();
+      // The same answer as last time: no new object, so nothing re-renders.
+      setStatus((s) => (s && JSON.stringify(s) === JSON.stringify(next) ? s : next));
       setAppDown(false);
     } catch {
-      setStatus((s) => s && { ...s, server_running: false, served: null });
+      setStatus((s) => (!s || (!s.server_running && s.served === null) ? s : { ...s, server_running: false, served: null }));
       setAppDown(true);
     }
   }, []);
