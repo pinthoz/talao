@@ -576,6 +576,10 @@ button.stamp.miss:hover { color: var(--stamp); border-color: var(--stamp); }
   font-size: 12px; letter-spacing: .02em; transition: color .15s, transform .25s cubic-bezier(.2, 1.4, .4, 1);
 }
 .next-tools button:hover, .next-tools label:hover { color: var(--stamp); transform: translateY(-2px); }
+/* a saved reading's copy, CSV and delete: the same stubs, alone on the photo */
+.reading-tools { margin-top: 0; flex-wrap: wrap; }
+.next:has(.reading-tools) { right: 64px; } /* clear of the loupe; the stubs wrap */
+.next-tools .tool-delete { color: var(--stamp); }
 @media (prefers-reduced-motion: reduce) { .next-button, .next-tools, .next-tools button, .next-tools label, .camera-icon, .pick { animation: none; transition: none; } }
 
 /* ---------- how it works (under the empty page) ---------- */
@@ -824,6 +828,7 @@ button.stamp.miss:hover { color: var(--stamp); border-color: var(--stamp); }
 .table { position: fixed; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; --fade: 1; } /* papers lie on top of the page */
 body:not([data-state="empty"]) .table { display: none; }
 .desk, .archive { position: relative; z-index: 1; }
+.desk:has(.select-pop) { z-index: 4; } /* an open menu on the slip lies over what follows */
 .scrap {
   position: absolute; left: 0; top: 0; z-index: 0;
   translate: 0 0; will-change: transform;

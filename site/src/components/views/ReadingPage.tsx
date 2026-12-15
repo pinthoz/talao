@@ -51,11 +51,27 @@ export function ReadingPage() {
   if (!reading) return <main className="page"><p className="muted">{t("a abrir…")}</p></main>;
 
   const src = reading.has_photo ? api.photoUrl(reading.id) : api.thumbSrc(reading);
+  const remove = () => {
+    // Back to the history at once, without it; it is deleted UNDO_MS later,
+    // unless undone (an edit not saved yet is saved on the way out, well before).
+    let undo = () => {};
+    const close = toast(t("Fatura apagada"), { duration: 0, action: { label: t("desfazer"), run: () => undo() } });
+    undo = removeLater(reading.id, UNDO_MS, close);
+    navigate("/historico");
+  };
+  const buttons = <>
+    <button type="button" onClick={() => void copyJson(reading).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
+    <button type="button" onClick={() => downloadCsv(reading)}>{t("descarregar csv")}</button>
+    <button type="button" className="tool-delete" onClick={remove}>{t("apagar")}</button>
+  </>;
+  // On the photo's top-left corner, as small stubs (like the next invoice's on the
+  // reading view); under the slip when there is no photo.
+  const tools = printed ? <div className="next"><div className="next-tools reading-tools">{buttons}</div></div> : null;
   return (
     <main className="desk">
       <h1 className="visually-hidden" tabIndex={-1}>{company ? t("Fatura de {company}", { company }) : t("Fatura")}</h1>
       <section className="stage">
-        {src ? <Photo src={src} state="done" caption={<><span>{reading.name}</span><span>{t("lida a {day}", { day: dayLabel(reading.when.slice(0, 10)) })}</span></>} />
+        {src ? <Photo src={src} state="done" action={tools} caption={<><span>{reading.name}</span><span>{t("lida a {day}", { day: dayLabel(reading.when.slice(0, 10)) })}</span></>} />
           : <div className="no-photo"><p>{t("Sem foto guardada.")}</p><small>{t("As faturas lidas antes do histórico guardavam só os dados.")}</small></div>}
       </section>
       <aside className="out">
@@ -64,20 +80,7 @@ export function ReadingPage() {
         <div className="feed">
           <Slip key={reading.id} reading={reading} printKey={1} onEdit={edit} onPrinted={() => setPrinted(true)} />
         </div>
-        {printed && (
-          <nav className="actions">
-            <button type="button" onClick={() => void copyJson(reading).then(() => toast(t("JSON copiado")))}>{t("copiar json")}</button>
-            <button type="button" onClick={() => downloadCsv(reading)}>{t("descarregar csv")}</button>
-            <button type="button" onClick={() => {
-              // Back to the history at once, without it; it is deleted UNDO_MS later,
-              // unless undone (an edit not saved yet is saved on the way out, well before).
-              let undo = () => {};
-              const close = toast(t("Fatura apagada"), { duration: 0, action: { label: t("desfazer"), run: () => undo() } });
-              undo = removeLater(reading.id, UNDO_MS, close);
-              navigate("/historico");
-            }}>{t("apagar")}</button>
-          </nav>
-        )}
+        {printed && !src && <nav className="actions">{buttons}</nav>}
       </aside>
     </main>
   );
