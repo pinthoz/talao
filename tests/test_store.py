@@ -1,12 +1,15 @@
 import base64
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+# The app's data in a temporary folder, never data/ (the real history).
+os.environ["TALAO_DATA"] = str(Path(tempfile.gettempdir()) / "talao-tests")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from store import NO_CATEGORY, Store, StoreError, _iso_date  # noqa: E402
+from store import NO_CATEGORY, Store, StoreError, _iso_date, fold, search_text  # noqa: E402
 
 
 def reading(reading_id, company, total, date="2026-11-03", category="alimentação", items=None, **extra):
@@ -85,6 +88,49 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.store.search(category="transportes")["readings"]], ["c"])
         nov = self.store.search(date_from="2026-11-01", date_to="2026-11-30")
         self.assertEqual(nov["total"], 2)
+
+    def test_search_looks_in_values_not_key_names(self):
+        items = [{"description": "PÃO de forma", "amount": "1,20", "category": "alimentação"}]
+        self.store.save(reading("a", "Padaria Ribeiro", "1,20", items=items))
+        self.store.save(reading("b", "café central", "2,90", category="restauração"))
+        self.store.save({**reading("c", "loja 50%_off", "5,00"), "name": "talão do mês.jpg"})
+
+        def found(q):
+            return sorted(r["id"] for r in self.store.search(q=q)["readings"])
+
+        for key in ("nif", "iva", "total", "fields", "description", "amount"):  # in every reading's JSON
+            self.assertEqual(found(key), [], key)
+        for q in ("PÃO", "pão", "pao", "Pao  de   FORMA"):  # case, accents and spaces do not matter
+            self.assertEqual(found(q), ["a"], q)
+        self.assertEqual(found("CAFE"), ["b"])
+        self.assertEqual(found("500321620"), ["a", "b", "c"])  # the seller's tax ID
+        self.assertEqual(found("restauracao"), ["b"])           # the category
+        self.assertEqual(found("talao do mes"), ["c"])          # the file name
+        self.assertEqual(found("50%"), ["c"])                   # % and _ are only themselves
+        self.assertEqual(found("%"), ["c"])
+        self.assertEqual(found("_"), ["c"])
+        self.assertEqual(found("   "), ["a", "b", "c"])
+        # an edit updates what the search finds
+        self.store.save({**reading("b", "pastelaria", "2,90"), "edited": True})
+        self.assertEqual(found("cafe"), [])
+        self.assertEqual(found("pastelaria"), ["b"])
+
+    def test_fold(self):
+        self.assertEqual(fold("  PÃO\tde  Ló \n"), "pao de lo")
+        self.assertEqual(fold("Ação, Câmara, Pêra"), "acao, camara, pera")
+        self.assertEqual(search_text({"fields": {"company": "Café", "nif_seller": "123"}, "name": "F.JPG",
+                                      "items": [{"description": "Água"}], "receipt_category": None}),
+                         "cafe 123 agua f.jpg")
+
+    def test_thumbnails_must_be_jpeg_png_or_webp(self):
+        svg = "data:image/svg+xml;base64," + base64.b64encode(b"<svg onload='alert(1)'/>").decode()
+        for thumb in (svg, "data:text/html;base64,PGI+", "javascript:alert(1)"):
+            with self.assertRaises(StoreError):
+                self.store.save({**reading("x", "loja", "1,00"), "thumb": thumb})
+        self.assertIsNone(self.store.get("x"))
+        for media in ("image/jpeg", "image/png", "image/webp"):
+            self.store.save({**reading(media, "loja", "1,00"), "thumb": f"data:{media};base64,AAAA"})
+            self.assertTrue(self.store.get(media)["has_thumb"])
 
     def test_stats_split_items_by_category_and_scale_to_the_total(self):
         items = [{"description": "pão", "amount": "6,00", "category": "alimentação"},

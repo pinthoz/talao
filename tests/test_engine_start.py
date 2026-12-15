@@ -1,10 +1,13 @@
 """The model served at start: the one used last, or the first available."""
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+# The app's data in a temporary folder, never data/ (the last model, the history).
+os.environ["TALAO_DATA"] = str(Path(tempfile.gettempdir()) / "talao-tests")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 import engine  # noqa: E402
@@ -135,10 +138,43 @@ class SwitchTests(unittest.TestCase):
             for patcher in patchers:
                 patcher.stop()
 
+    def test_a_server_that_does_not_say_whether_it_is_busy_is_left_alone(self):
+        # /slots did not answer in time (busy=None) while the server is up: it may be mid-reading.
+        started, patchers = self.patches(None)
+        for patcher in patchers:
+            patcher.start()
+        try:
+            with self.assertRaises(engine.ApiError) as raised:
+                self.runtime._switch("v23b2")
+            self.assertEqual(raised.exception.status, 409)
+            self.assertEqual(engine.subprocess.run.call_count, 0)
+            self.assertEqual(started, [])
+        finally:
+            for patcher in patchers:
+                patcher.stop()
+        # A server that is not running says nothing either: then the model is started.
+        self.up[0] = False
+        started, _ = self.switch("v23b2", busy=None)
+        self.assertEqual(len(started), 1)
+
     def test_the_same_model_is_not_restarted(self):
         started, run = self.switch(engine.MODELS[0]["id"], busy=True)
         self.assertEqual(started, [])
         run.assert_not_called()
+
+
+class StatusTests(unittest.TestCase):
+    def test_the_server_state_is_asked_at_most_every_few_seconds(self):
+        runtime = engine.Engine("http://127.0.0.1:1")
+        served = engine.MODELS[0]["gguf_path"].name
+        clock = [100.0]
+        with mock.patch.object(engine, "llama_server_available", return_value=True) as available,                 mock.patch.object(engine, "llama_server_model_file", return_value=served),                 mock.patch.object(engine.time, "monotonic", side_effect=lambda: clock[0]):
+            for _ in range(5):
+                self.assertEqual(runtime.status()["served"], engine.MODELS[0]["id"])
+            self.assertEqual(available.call_count, 1)
+            clock[0] += engine.STATUS_SECONDS
+            runtime.status()
+            self.assertEqual(available.call_count, 2)
 
 
 class ClassifierLoadTests(unittest.TestCase):

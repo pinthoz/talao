@@ -35,6 +35,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: E402
 
 from llama_server_client import (  # noqa: E402
     DEFAULT_SERVER_URL,
+    ReadingCancelled,
     llama_server_available,
     llama_server_busy,
     llama_server_model_file,
@@ -42,6 +43,14 @@ from llama_server_client import (  # noqa: E402
 
 MAX_PIXELS = 1003520
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+# What the API promises; PIL would otherwise also parse BMP, TIFF, GIF, PCX, ...
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
+# The longest one call to llama-server may take, in seconds: a stuck server
+# fails the reading in two minutes (the site itself gives up after 55 s).
+READ_TIMEOUT = 120
+# How long the server's state (up, and the model it serves) is reused: the page
+# polls it, and /v1/health needs no key and is reachable through the tunnel.
+STATUS_SECONDS = 3.0
 # Below this, a landscape photo's turn is chosen by the invoice model instead.
 CLASSIFIER_CONFIDENCE = 0.9
 # Company re-read: "conservative" re-reads only empty or address-like names
@@ -137,11 +146,23 @@ class Engine:
         self._orientation: Any = None  # the classifier, False when unavailable
         self._orientation_lock = threading.Lock()  # loaded once, even by concurrent readings
         self._server_process: subprocess.Popen | None = None  # the llama-server window this app started
+        self._state: tuple[bool, dict[str, Any] | None] = (False, None)
+        self._state_at = float("-inf")
+        self._state_lock = threading.Lock()  # one look at a time; the others wait for its answer
 
     # -- status ---------------------------------------------------------------
+    def _server_state(self) -> tuple[bool, dict[str, Any] | None]:
+        """Is llama-server up, and the model it serves (None when unknown); asked
+        at most every STATUS_SECONDS."""
+        with self._state_lock:
+            if time.monotonic() - self._state_at >= STATUS_SECONDS:
+                running = llama_server_available(self.server_url)
+                served = model_by_file(llama_server_model_file(self.server_url)) if running else None
+                self._state, self._state_at = (running, served), time.monotonic()
+            return self._state
+
     def status(self) -> dict[str, Any]:
-        running = llama_server_available(self.server_url)
-        served = model_by_file(llama_server_model_file(self.server_url)) if running else None
+        running, served = self._server_state()
         return {
             "server_running": running,
             "served": served["id"] if served else None,
@@ -166,7 +187,7 @@ class Engine:
             if self._runtime_key != model["id"]:
                 self._model, self._processor = load_runtime(
                     adapter=model["adapter_path"], min_pixels=50176, max_pixels=MAX_PIXELS,
-                    server_url=self.server_url,
+                    server_url=self.server_url, timeout=READ_TIMEOUT,
                 )
                 self._runtime_key = model["id"]
             return self._model, self._processor
@@ -243,7 +264,7 @@ class Engine:
                              f"A imagem é grande demais (mais de {MAX_IMAGE_PIXELS // 1_000_000} megapíxeis); "
                              "reduz-a e tenta de novo.", "too_large")
         try:
-            handle = Image.open(io.BytesIO(data))  # reads the header only
+            handle = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)  # reads the header only
             width, height = handle.size
             if handle.format == "JPEG" and width * height > DECODED_PIXELS:
                 scale = (DECODED_PIXELS / (width * height)) ** 0.5
@@ -259,7 +280,9 @@ class Engine:
         image = ImageOps.exif_transpose(handle, in_place=False) if handle.getexif().get(0x0112, 1) != 1 else handle
         return image if image.mode == "RGB" else image.convert("RGB")
 
-    def extract(self, data: bytes, with_items: bool) -> dict[str, Any]:
+    def extract(self, data: bytes, with_items: bool, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """Read an invoice. Setting ``cancel`` (the client left) skips the calls to
+        llama-server still to come, and the reading raises ReadingCancelled."""
         from invoice_dates import normalize_date
         from invoice_nif_fallback import normalize_nif
         from invoice_items import items_token_budget, items_total_check, receipt_category
@@ -269,14 +292,16 @@ class Engine:
             if self._switching:
                 raise ApiError(HTTPStatus.CONFLICT, f"A trocar para {self._switching}; tenta daqui a pouco.", "switching_model")
             self._active += 1
+        cancel = cancel or threading.Event()
         try:
             image = self._open_image(data)  # first: a bad file is the caller's error, whatever the server's state
-            if not llama_server_available(self.server_url):
+            running, model = self._server_state()
+            if not running:
                 raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "O servidor do modelo não está a correr.", "model_server_down")
-            model = model_by_file(llama_server_model_file(self.server_url))
             if model is None or not model_available(model):
                 raise ApiError(HTTPStatus.CONFLICT, "O servidor tem um modelo que esta app não conhece.", "unknown_model")
-            llama_model, processor = self._runtime(model)
+            served, processor = self._runtime(model)
+            llama_model = _Cancellable(served, cancel)
             started = time.perf_counter()
             oriented = self._orient(llama_model, processor, image)
             del image  # the focused copy is all the reading needs
@@ -298,12 +323,19 @@ class Engine:
                                      max_new_tokens=items_token_budget(focused.size))
 
             items = None
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
                 pending_items = pool.submit(read_items) if with_items else None
                 result = pool.submit(read_fields).result()
                 fields_seconds = time.perf_counter() - started
                 if pending_items:
                     items = pending_items.result()
+            except BaseException:
+                # The reading has failed: do not wait for the other half, and skip its next calls.
+                cancel.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool.shutdown()
             if items is not None:
                 # Categories need the company, so they come last (a short text-only pass).
                 total = result["prediction"].get("total", "")
@@ -370,7 +402,9 @@ class Engine:
                 return
             # A reading may be running that this app did not send (the site,
             # through the tunnel, talks to the same llama-server): never cut it.
-            if llama_server_busy(self.server_url):
+            # A server that is up but does not say (too busy to answer) counts as busy.
+            busy = llama_server_busy(self.server_url)
+            if busy or (busy is None and llama_server_available(self.server_url)):
                 raise ApiError(HTTPStatus.CONFLICT, "Espera que a leitura em curso acabe.")
             # Close the llama-server this app talks to (it holds the GPU), then
             # start the chosen one in its own window, as scripts/start_llama_server.ps1
@@ -405,6 +439,7 @@ class Engine:
         finally:
             with self._lock:
                 self._switching = None
+            self._state_at = float("-inf")  # look again at the next status
 
     def _server_port(self) -> int:
         """The port of --llama-server-url (start_llama_server.ps1 -Port)."""
@@ -425,6 +460,28 @@ class Engine:
         pid = listening_pid(self._server_port())
         if pid is not None and process_name(pid).lower() == "llama-server.exe":
             subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+
+
+class _Cancellable:
+    """The served model for one reading: every call to llama-server first checks
+    the reading's cancel event, so a reading given up stops at its next call."""
+
+    def __init__(self, model: Any, cancel: threading.Event):
+        self._model = model
+        self._cancel = cancel
+
+    def __getattr__(self, name: str) -> Any:  # slots, last_timings, ...
+        return getattr(self._model, name)
+
+    def generate(self, *args: Any, **kwargs: Any) -> Any:
+        if self._cancel.is_set():
+            raise ReadingCancelled()
+        return self._model.generate(*args, cancel=self._cancel, **kwargs)
+
+    def generate_text_only(self, *args: Any, **kwargs: Any) -> Any:
+        if self._cancel.is_set():
+            raise ReadingCancelled()
+        return self._model.generate_text_only(*args, cancel=self._cancel, **kwargs)
 
 
 def listening_pid(port: int) -> int | None:

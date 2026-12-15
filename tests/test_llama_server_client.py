@@ -19,6 +19,7 @@ from llama_server_client import (  # noqa: E402
     HF_IMAGE_PLACEHOLDER,
     Completion,
     LlamaServerModel,
+    ReadingCancelled,
     hit_token_limit,
     llama_server_busy,
     processor_image_size,
@@ -147,6 +148,54 @@ class BusySlotsTests(unittest.TestCase):
         self.assertFalse(self.busy([{"id": 0, "state": 0}]))
         self.assertIsNone(self.busy({"error": "slots endpoint disabled"}))
         self.assertIsNone(llama_server_busy("http://127.0.0.1:1", timeout=0.2))  # nothing there
+
+
+class SlotLimitTests(unittest.TestCase):
+    def test_no_more_completions_at_once_than_the_server_has_slots(self) -> None:
+        state = {"running": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def slow_urlopen(request, timeout):
+            with lock:
+                state["running"] += 1
+                state["peak"] = max(state["peak"], state["running"])
+            time.sleep(0.05)
+            with lock:
+                state["running"] -= 1
+            return FakeResponse({"content": "{}"})
+
+        # Two models of the same server (a model switch makes a new one) share its slots.
+        props = {"media_marker": "<m>", "total_slots": 2}
+        models = [LlamaServerModel("http://slots-test:1", props=props) for _ in range(2)]
+        with patch("llama_server_client.urllib.request.urlopen", slow_urlopen):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                answers = list(pool.map(lambda i: models[i % 2].generate_text_only("p", 8), range(8)))
+        self.assertEqual(answers, ["{}"] * 8)
+        self.assertEqual(state["peak"], 2)
+
+    def test_a_cancelled_reading_sends_nothing(self) -> None:
+        model = LlamaServerModel("http://cancel-test:1", props={"media_marker": "<m>", "total_slots": 1})
+        cancel = threading.Event()
+        cancel.set()
+        with patch("llama_server_client.urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ReadingCancelled):
+                model.generate_text_only("p", 8, cancel=cancel)
+            urlopen.assert_not_called()
+
+    def test_cancel_while_waiting_for_a_slot(self) -> None:
+        model = LlamaServerModel("http://wait-test:1", props={"media_marker": "<m>", "total_slots": 1})
+        cancel = threading.Event()
+        model._slots_free.acquire()  # another reading holds the only slot
+        try:
+            threading.Timer(0.3, cancel.set).start()
+            started = time.perf_counter()
+            with patch("llama_server_client.urllib.request.urlopen") as urlopen:
+                with self.assertRaises(ReadingCancelled):
+                    model.generate_text_only("p", 8, cancel=cancel)
+                urlopen.assert_not_called()
+            self.assertLess(time.perf_counter() - started, 2)
+        finally:
+            model._slots_free.release()
 
 
 class EncodedImageTests(unittest.TestCase):

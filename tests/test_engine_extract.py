@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
+import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -13,12 +16,14 @@ from unittest import mock
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+# The app's data in a temporary folder, never data/ (the last model, the history).
+os.environ["TALAO_DATA"] = str(Path(tempfile.gettempdir()) / "talao-tests")
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "src"))
 
 import engine  # noqa: E402
 from invoice_items import ITEMS_USER_PROMPT  # noqa: E402
-from llama_server_client import HF_IMAGE_PLACEHOLDER, Completion, LlamaServerModel  # noqa: E402
+from llama_server_client import HF_IMAGE_PLACEHOLDER, Completion, LlamaServerModel, ReadingCancelled  # noqa: E402
 from qwen_invoice_utils import SINGLE_PASS_USER_PROMPT_V3  # noqa: E402
 
 FIELDS = {"company": "Pingo Doce", "nif_seller": "500829993", "nif_buyer": "Consumidor Final",
@@ -57,7 +62,7 @@ class FakeServer(LlamaServerModel):
             self.calls.append((task, image.size, max_new_tokens))
         return answer
 
-    def generate_text_only(self, prompt, max_new_tokens):
+    def generate_text_only(self, prompt, max_new_tokens, **kwargs):
         with self.lock:
             self.calls.append(("categories", None, max_new_tokens))
         return json.dumps({"categorias": ["alimentação"] * len(self.items["items"])})
@@ -155,6 +160,46 @@ class EngineExtractTests(unittest.TestCase):
                 self.run_with(FakeServer(), photo((100, 100)))
             self.assertEqual(raised.exception.code, "too_large")
         self.assertEqual(self.engine._active, 0)
+
+    def test_only_jpeg_png_and_webp_are_opened(self) -> None:
+        for format in ("BMP", "TIFF", "GIF", "PPM", "TGA"):
+            server = FakeServer()
+            with self.assertRaises(engine.ApiError) as raised:
+                self.run_with(server, photo(format=format))
+            self.assertEqual((raised.exception.status, raised.exception.code), (415, "unsupported_image"), format)
+            self.assertEqual(server.calls, [])
+        for format in ("JPEG", "PNG", "WEBP"):
+            self.assertEqual(self.run_with(FakeServer(), photo(format=format))["fields"]["total"], "3,50", format)
+
+    def test_a_cancelled_reading_sends_nothing_more(self) -> None:
+        cancel = threading.Event()
+        cancel.set()  # the client left before its turn
+        server = FakeServer()
+        with mock.patch.object(engine.Engine, "_runtime", return_value=(server, FakeProcessor())):
+            with self.assertRaises(ReadingCancelled):
+                self.engine.extract(photo(), True, cancel)
+        self.assertEqual(server.calls, [])
+        self.assertEqual(self.engine._active, 0)
+
+    def test_a_failed_field_reading_does_not_wait_for_the_items(self) -> None:
+        release = threading.Event()
+        cancels = []
+
+        class FailingFields(FakeServer):
+            def generate(self, processor, prompt, image, max_new_tokens, **kwargs):
+                cancels.append(kwargs["cancel"])
+                if ITEMS_USER_PROMPT in prompt:
+                    release.wait(10)  # a slow items answer
+                    return super().generate(processor, prompt, image, max_new_tokens, **kwargs)
+                raise RuntimeError("fields failed")
+
+        started = time.perf_counter()
+        with self.assertRaises(RuntimeError):
+            self.run_with(FailingFields(), photo())
+        self.assertLess(time.perf_counter() - started, 5)
+        release.set()
+        # the reading's event is set, so the items' next call (if any) is skipped
+        self.assertTrue(cancels and all(cancel.is_set() for cancel in cancels))
 
     def test_exif_orientation_is_applied(self) -> None:
         buffer = io.BytesIO()

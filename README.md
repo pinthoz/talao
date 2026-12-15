@@ -17,8 +17,9 @@ Qwen3-VL-4B served by llama.cpp; nothing is sent anywhere.
   the invoice model reads both turns and keeps the more plausible one.
 - The model menu shows the model llama-server is serving and switches it.
 - Views: **ler** (one invoice), **histórico** (every reading kept on this
-  computer, with its photo: search, filter by category and dates, open, correct,
-  delete, export CSV), **despesas** (spending for a period: total, VAT, by
+  computer, with its photo: search (seller, tax IDs, invoice number, items,
+  file name, category; accents and case do not matter), filter by category and
+  dates, open, correct, delete, export CSV), **despesas** (spending for a period: total, VAT, by
   category, by month or year, by shop; every bar opens the matching history),
   **lote** (many photos, read four at a time into the history) and
   **definições** (reading options, the model, your data, the API).
@@ -126,10 +127,12 @@ history.
 
 llama-server runs with 4 slots: a reading takes two (fields and items), and a
 batch reads four photos at a time, 5.2 s per photo instead of 8.2 one by one
-(RTX 2060). The app lets 12 readings run or wait at once; more are told the model
-is busy (`TALAO_MAX_READINGS` changes it). vLLM can take its place, in Linux or
-WSL2: `scripts/vllm_server.py` answers the same routes on the same port (on
-127.0.0.1; setup and measurements in the file).
+(RTX 2060). The app lets 12 readings run or wait at once (6 for the API behind
+the tunnel, `--api-only`); more are told the model is busy (`TALAO_MAX_READINGS`
+changes it). The app never sends llama-server more requests at once than it has
+slots, and a reading whose client has left stops before its next request.
+vLLM can take its place, in Linux or WSL2: `scripts/vllm_server.py` answers the
+same routes on the same port (on 127.0.0.1; setup and measurements in the file).
 On a 6 GB card it is no faster than llama.cpp, so it is not the default.
 
 ## API

@@ -24,6 +24,7 @@ tunnel) is protected by its API key instead.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import binascii
 import io
@@ -50,10 +51,11 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from PIL import Image  # noqa: E402
+from starlette.requests import ClientDisconnect  # noqa: E402
 
 import api_v1  # noqa: E402
-from engine import DEFAULT_SERVER_URL, MAX_UPLOAD_BYTES, ApiError, Engine  # noqa: E402  (engine puts src/ on the path)
-from llama_server_client import LlamaServerError  # noqa: E402
+from engine import DEFAULT_SERVER_URL, IMAGE_FORMATS, MAX_UPLOAD_BYTES, ApiError, Engine  # noqa: E402  (engine puts src/ on the path)
+from llama_server_client import LlamaServerError, ReadingCancelled  # noqa: E402
 from store import Store, StoreError  # noqa: E402
 
 log = logging.getLogger("talao")
@@ -74,7 +76,14 @@ MAX_SAVE_BODY = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 # Readings in flight or waiting for llama-server (/api/extract and /v1/extract
 # together); more answer 503 "busy". llama-server has 4 slots, a reading uses 2.
+# Behind the tunnel (--api-only) fewer wait: the site gives up after 55 s.
 MAX_READINGS = int(os.environ.get("TALAO_MAX_READINGS", "12"))
+MAX_READINGS_API_ONLY = int(os.environ.get("TALAO_MAX_READINGS", "6"))
+# A client that left before its answer (nginx's code; nobody reads it).
+CLIENT_GONE = 499
+# Stored photos and thumbnails are bytes a client sent: never let a browser run them as a page.
+IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400", "Content-Security-Policy": "default-src 'none'",
+                 "X-Content-Type-Options": "nosniff"}
 # What a failed call to llama-server raises (engine.py and src/ use urllib).
 MODEL_SERVER_ERRORS = (LlamaServerError, ConnectionError, urllib.error.URLError, TimeoutError)
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
@@ -187,10 +196,10 @@ async def read_body(request: Request, limit: int, error: Exception) -> bytes:
 
 
 def image_pixels(data: bytes) -> int | None:
-    """Width x height from the image's header (nothing decoded); None when PIL
-    cannot tell (the engine then answers unsupported_image)."""
+    """Width x height from the image's header (nothing decoded); None when it is
+    not a JPEG, PNG or WebP PIL can read (the engine then answers unsupported_image)."""
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as image:
             width, height = image.size
     except Image.DecompressionBombError as error:
         raise TooManyPixels(None) from error
@@ -200,12 +209,13 @@ def image_pixels(data: bytes) -> int | None:
 
 
 def decode_data_url(text: str) -> tuple[str, bytes] | None:
-    """'data:image/jpeg;base64,...' -> ('image/jpeg', bytes)."""
+    """'data:image/jpeg;base64,...' -> ('image/jpeg', bytes); only JPEG, PNG and
+    WebP (an SVG could carry a script, served from the app's own origin)."""
     head, sep, payload = text.partition(",")
     if not sep or not head.startswith("data:") or not head.endswith(";base64"):
         return None
-    media = head[5:-7] or "application/octet-stream"
-    if not media.startswith("image/"):
+    media = head[5:-7].lower()
+    if media not in api_v1.IMAGE_TYPES:
         return None
     try:
         return media, base64.b64decode(payload, validate=False)
@@ -258,7 +268,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
     scripts/tunnel.ps1); it needs TALAO_API_KEY. bind_host (and hosts) say which
     Host headers the full app answers (allowed_hosts)."""
     history = None if api_only else (store or Store())
-    readings = Readings(MAX_READINGS)
+    readings = Readings(MAX_READINGS_API_ONLY if api_only else MAX_READINGS)
 
     app = FastAPI(
         title="talão API",
@@ -346,6 +356,12 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
                                                     "not answer or failed; check that it is running."))
             return JSONResponse({"error": MODEL_DOWN_PT}, status_code=503)
 
+    @app.exception_handler(ClientDisconnect)
+    @app.exception_handler(ReadingCancelled)
+    async def client_gone(request: Request, error: Exception) -> Response:
+        # The client left (mid-upload, or while its invoice was read): nobody reads this answer.
+        return Response(status_code=CLIENT_GONE)
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
         if is_v1(request):
@@ -362,12 +378,30 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         return JSONResponse({"error": f"Erro inesperado: {error}"}, status_code=500)
 
     # -- reading (the page's and the API's) ------------------------------------------------
-    def read_invoice(image: bytes, with_items: bool) -> dict[str, Any]:
+    def read_invoice(image: bytes, with_items: bool, cancel: threading.Event) -> dict[str, Any]:
         """In a worker thread: refuse decompression bombs, then read."""
         pixels = image_pixels(image)
         if pixels is not None and pixels > MAX_IMAGE_PIXELS:
             raise TooManyPixels(pixels)
-        return engine.extract(image, with_items)
+        return engine.extract(image, with_items, cancel)
+
+    async def read_while_connected(request: Request, image: bytes, with_items: bool) -> dict[str, Any]:
+        """read_invoice, given up when the client leaves (the site stops waiting after
+        55 s): the engine skips its remaining calls, and the reading frees its place."""
+        cancel = threading.Event()
+
+        async def watch() -> None:
+            # The body is read, so the next message is http.disconnect, when the client
+            # leaves. (request.is_disconnected() never sees it through the middlewares.)
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+            cancel.set()
+
+        watcher = asyncio.create_task(watch())
+        try:
+            return await run_in_threadpool(read_invoice, image, with_items, cancel)
+        finally:
+            watcher.cancel()
 
     def busy(request: Request) -> Exception:
         return api_v1.RequestError("busy") if is_v1(request) else ApiError(503, BUSY_PT, "busy")
@@ -390,7 +424,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
                                    ApiError(413, "A imagem tem mais de 25 MB.", "too_large"))
             if not body:
                 raise ApiError(400, "Não recebi nenhuma imagem.", "no_image")
-            return await run_in_threadpool(read_invoice, body, with_items)
+            return await read_while_connected(request, body, with_items)
         finally:
             readings.release()
 
@@ -457,7 +491,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         photo = history.photo(reading_id)
         if photo is None:
             raise ApiError(404, "Essa fatura não tem foto guardada.", "not_found")
-        return Response(photo, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+        return Response(photo, media_type="image/jpeg", headers=IMAGE_HEADERS)
 
     @app.get("/api/readings/{reading_id}/thumb", include_in_schema=False)
     def get_thumb(reading_id: str) -> Response:
@@ -466,7 +500,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
         if decoded is None:
             raise ApiError(404, "Essa fatura não tem miniatura guardada.", "not_found")
         media, data = decoded
-        return Response(data, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
+        return Response(data, media_type=media, headers=IMAGE_HEADERS)
 
     @app.post("/api/readings", include_in_schema=False, dependencies=[Depends(same_origin)])
     async def save_reading(request: Request) -> dict[str, Any]:
@@ -528,7 +562,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
               summary="Read an invoice",
               description="Send the image as raw bytes, as a multipart field named `image`, or as JSON "
                           "`{\"image_base64\": ...}`. A reading takes 5-25 s; set client timeouts to minutes. "
-                          f"At most {MAX_READINGS} readings run or wait at once; more get 503 `busy`.",
+                          f"At most {readings.limit} readings run or wait at once; more get 503 `busy`.",
               openapi_extra=api_v1.EXTRACT_OPENAPI,
               responses=api_v1.error_responses("no_image", "bad_request", "unauthorized", "too_large",
                                                "unsupported_image", "unknown_model", "model_server_down",
@@ -544,7 +578,7 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
             del body
             if len(image) > MAX_UPLOAD_BYTES:
                 raise api_v1.RequestError("too_large")
-            result = await run_in_threadpool(read_invoice, image, options["items"])
+            result = await read_while_connected(request, image, options["items"])
         finally:
             readings.release()
         return api_v1.public_result(result)
@@ -574,8 +608,6 @@ def create_app(engine: Any, web_dir: Path = WEB_DIST, store: Store | None = None
     return app
 
 
-app = create_app(Engine(os.environ.get("TALAO_LLAMA_SERVER_URL", DEFAULT_SERVER_URL)))
-
 
 class _QuietPolling(logging.Filter):
     """Leave the page's status polling (every 6 s) out of the access log."""
@@ -590,7 +622,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1",
                         help="0.0.0.0 opens it to the local network; only this computer can switch models.")
     parser.add_argument("--port", type=int, default=8790)
-    parser.add_argument("--llama-server-url", default=DEFAULT_SERVER_URL)
+    parser.add_argument("--llama-server-url", default=os.environ.get("TALAO_LLAMA_SERVER_URL", DEFAULT_SERVER_URL))
     parser.add_argument("--api-only", action="store_true",
                         help="Serve only the API (/v1), for a tunnel to the site; needs TALAO_API_KEY. "
                              "Never starts or switches a model (the main app does).")
@@ -598,6 +630,8 @@ def main() -> None:
                         help="Model to serve at start when none is: 'auto' (the one used last, V21 the first "
                              "time), a model id (v21, v23b2, ...), or 'none'. Default: auto; none with --api-only.")
     args = parser.parse_args()
+    # The app is made here, not on import: the API-only server must never open the
+    # history (data/talao.db), which the main app may be writing to.
     if args.api_only:
         if not api_v1.api_key():
             raise SystemExit("--api-only needs a key: set TALAO_API_KEY.")
@@ -608,8 +642,7 @@ def main() -> None:
         served = create_app(Engine(args.llama_server_url), api_only=True)
     else:
         model = args.model or "auto"
-        served = app if args.llama_server_url == DEFAULT_SERVER_URL else create_app(Engine(args.llama_server_url))
-        served.state.allowed_hosts = allowed_hosts(args.host)
+        served = create_app(Engine(args.llama_server_url), bind_host=args.host)
 
     # Bind the socket here: on Windows SO_REUSEADDR (which uvicorn sets) lets a
     # second server take a port in use while the first keeps the requests.

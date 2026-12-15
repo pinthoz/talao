@@ -56,7 +56,8 @@ field, or as a JSON key.
 to 25 s (about 6 s for the fields, and the items are read at the same time); set
 client timeouts to a few minutes. The model serves up to four requests at a time
 (llama-server's slots; a reading with items makes two); the others wait. At most
-12 readings run or wait at once (`TALAO_MAX_READINGS`, shared with the page);
+12 readings run or wait at once (6 with `--api-only`, behind the tunnel;
+`TALAO_MAX_READINGS` changes it);
 beyond that the answer is 503 `busy`: retry after a few seconds.
 
 **Response** (200):
@@ -131,7 +132,7 @@ Every error is JSON with a stable `code`:
 | 415 | `unsupported_image` | Not a JPEG, PNG or WebP image |
 | 503 | `model_server_down` | No model is being served, or llama-server did not answer |
 | 503 | `switching_model` | The app is switching models; retry in a minute |
-| 503 | `busy` | Too many readings at once (12 running or waiting); retry in a few seconds |
+| 503 | `busy` | Too many readings at once (12 running or waiting, 6 with `--api-only`); retry in a few seconds |
 | 500 | `internal` | The invoice could not be read (an unexpected error; the app logs it) |
 
 The Python client raises `TalaoError` for all of these (`.status`, `.code`,

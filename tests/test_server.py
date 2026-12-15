@@ -1,18 +1,27 @@
 """The FastAPI app with a stand-in engine: routes, errors, access rules, the schema."""
+import asyncio
 import base64
+import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+# The app's data in a temporary folder, never data/ (the real history).
+os.environ["TALAO_DATA"] = str(Path(tempfile.gettempdir()) / "talao-tests")
+APP = Path(__file__).resolve().parents[1] / "app"
+sys.path.insert(0, str(APP))
 
 from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image  # noqa: E402
+from starlette.requests import ClientDisconnect  # noqa: E402
 
 import server  # noqa: E402
 from engine import ApiError  # noqa: E402
+from llama_server_client import ReadingCancelled  # noqa: E402
 from store import Store  # noqa: E402
 
 JPEG = b"\xff\xd8\xff\xe0fake"
@@ -33,7 +42,7 @@ class FakeEngine:
                 "models": [{"id": "v21", "name": "V21", "note": "em produção", "available": True},
                            {"id": "v22", "name": "V22", "note": "experiência", "available": False}]}
 
-    def extract(self, image, with_items):
+    def extract(self, image, with_items, cancel=None):
         self.calls.append((image, with_items))
         if self.fail_with:
             raise self.fail_with
@@ -244,6 +253,60 @@ class ServerTest(unittest.TestCase):
         client.post("/v1/extract", content=JPEG)
         self.assertEqual(app.state.readings.active, 0)  # given back after an error too
 
+    def test_only_jpeg_png_and_webp_headers_are_read(self):
+        def encoded(format):
+            buffer = io.BytesIO()
+            Image.new("RGB", (40, 30)).save(buffer, format=format)
+            return buffer.getvalue()
+
+        for format in ("BMP", "TIFF", "GIF"):  # not parsed here; the engine answers 415
+            self.assertIsNone(server.image_pixels(encoded(format)), format)
+        for format in ("JPEG", "PNG", "WEBP"):
+            self.assertEqual(server.image_pixels(encoded(format)), 1200, format)
+
+    def test_a_client_that_left_gets_a_quiet_499(self):
+        quiet = local_client(server.create_app(self.engine, web_dir=Path(self.web.name), store=self.store),
+                             raise_server_exceptions=False)
+        for failure in (ReadingCancelled(), ClientDisconnect()):
+            self.engine.fail_with = failure
+            with self.assertNoLogs("talao"):
+                self.assertEqual(quiet.post("/v1/extract", content=JPEG).status_code, 499)
+                self.assertEqual(quiet.post("/api/extract", content=JPEG).status_code, 499)
+
+    def test_a_reading_is_cancelled_when_its_client_leaves(self):
+        seen = []
+
+        class Waiting(FakeEngine):
+            def extract(self, image, with_items, cancel=None):
+                seen.append(cancel.wait(5))  # set by the server once the client is gone
+                return super().extract(image, with_items)
+
+        app = server.create_app(Waiting(), web_dir=Path(self.web.name), store=self.store)
+        sent = []
+
+        async def call(path):
+            body = [{"type": "http.request", "body": JPEG, "more_body": False}]
+
+            async def receive():
+                if body:
+                    return body.pop()
+                await asyncio.sleep(0.2)  # the client gives up
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                sent.append(message)
+
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                     "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
+                     "headers": [(b"host", b"localhost"), (b"content-type", b"image/jpeg")],
+                     "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8790)}
+            await app(scope, receive, send)
+
+        for path in ("/v1/extract", "/api/extract"):
+            asyncio.run(call(path))
+        self.assertEqual(seen, [True, True])
+        self.assertEqual(app.state.readings.active, 0)
+
     # -- access ------------------------------------------------------------------------
     def test_unknown_hosts_are_refused(self):
         # DNS rebinding: a site whose name now points at 127.0.0.1 sends its own Host
@@ -288,6 +351,26 @@ class ServerTest(unittest.TestCase):
             ok = self.client.post("/v1/extract", content=JPEG, headers={"Authorization": "Bearer s3cret"})
             self.assertEqual(ok.status_code, 200)
             self.assertTrue(self.client.get("/v1/health").json()["api_key_required"])
+
+    def test_api_only_never_opens_the_history(self):
+        with mock.patch.object(server, "Store", side_effect=AssertionError("the history was opened")):
+            app = server.create_app(self.engine, web_dir=Path(self.web.name), api_only=True)
+            client = local_client(app)
+            self.assertEqual(client.get("/v1/health").status_code, 200)
+            self.assertEqual(client.post("/v1/extract", content=JPEG).status_code, 200)
+        # and fewer readings wait behind the tunnel (the site gives up after 55 s)
+        self.assertEqual(app.state.readings.limit, server.MAX_READINGS_API_ONLY)
+        if "TALAO_MAX_READINGS" not in os.environ:
+            self.assertEqual((server.MAX_READINGS_API_ONLY, server.MAX_READINGS), (6, 12))
+
+    def test_importing_the_server_opens_nothing(self):
+        # The API-only server starts while the main app may hold the history's write lock.
+        with tempfile.TemporaryDirectory() as data:
+            result = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import server",
+                                     str(APP)], env={**os.environ, "TALAO_DATA": data},
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(os.listdir(data), [])
 
     def test_api_only(self):
         # what a tunnel exposes to the site: the API, never the page or the history
@@ -340,6 +423,8 @@ class ServerTest(unittest.TestCase):
         photo = self.client.get("/api/readings/r1/photo")
         self.assertEqual(photo.content, b"jpg")
         self.assertEqual(photo.headers["cache-control"], "private, max-age=86400")
+        self.assertEqual(photo.headers["content-security-policy"], "default-src 'none'")
+        self.assertEqual(photo.headers["x-content-type-options"], "nosniff")
         self.assertEqual(self.client.get("/api/readings/r1").headers["cache-control"], "no-store")
         self.assertEqual(self.client.get("/api/stats").json()["total"], 74.15)
         csv = self.client.get("/api/readings/export.csv")
@@ -366,12 +451,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(served.content, thumb_bytes)
         self.assertEqual(served.headers["content-type"], "image/jpeg")
         self.assertEqual(served.headers["cache-control"], "private, max-age=86400")
+        self.assertEqual(served.headers["content-security-policy"], "default-src 'none'")
+        self.assertEqual(served.headers["x-content-type-options"], "nosniff")
         self.assertEqual(self.client.get("/api/readings/r2/thumb").status_code, 404)
         self.assertEqual(self.client.get("/api/readings/nope/thumb").status_code, 404)
         exported = self.client.get("/api/readings/export.json").text
         self.assertNotIn("thumb\":", exported.replace("has_thumb", ""))
         self.assertNotIn("photo_base64", exported)
         self.assertNotIn(base64.b64encode(thumb_bytes).decode(), self.client.get("/api/readings/export.csv").text)
+
+    def test_svg_thumbnails_are_refused(self):
+        svg = "data:image/svg+xml;base64," + base64.b64encode(b"<svg onload='alert(1)'/>").decode()
+        self.assertIsNone(server.decode_data_url(svg))
+        self.assertEqual(server.decode_data_url("data:image/png;base64,AAAA"), ("image/png", b"\x00\x00\x00"))
+        reading = {"id": "r1", "when": "2026-12-01T10:00:00Z", "fields": {"company": "cp"}, "thumb": svg}
+        self.assertEqual(self.client.post("/api/readings", json=reading).status_code, 400)
+        # one already in the history (saved by an older version) is never served
+        self.client.post("/api/readings", json={**reading, "thumb": ""})
+        self.store._db.execute("INSERT INTO photos (id, thumb) VALUES ('r1', ?)", (svg,))
+        self.assertEqual(self.client.get("/api/readings/r1/thumb").status_code, 404)
 
     def test_empty_json_export(self):
         exported = self.client.get("/api/readings/export.json").json()

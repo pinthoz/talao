@@ -2,9 +2,10 @@
 
 One row per reading in `readings`: a few columns copied out of the reading for
 searching and sums (company, invoice date, total, VAT, category), the keys that
-find the same invoice read twice, and the full reading as JSON (fields, items,
-checks, model, timings) last. The upright photo (JPEG) and a small thumbnail (a
-data: URL) are in `photos`, so lists, sums and exports never touch them.
+find the same invoice read twice, the text a search looks in (search_text), and
+the full reading as JSON (fields, items, checks, model, timings) last. The
+upright photo (JPEG) and a small thumbnail (a data: URL) are in `photos`, so
+lists, sums and exports never touch them.
 The file is data/talao.db (or TALAO_DATA/talao.db); nothing leaves the computer.
 
 Spending by category comes from the item lines when there are any (scaled so
@@ -23,20 +24,23 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from api_v1 import _amount
+from api_v1 import IMAGE_TYPES, _amount
 
 DATA_DIR = Path(os.environ.get("TALAO_DATA", Path(__file__).resolve().parents[1] / "data"))
 FIELDS = ("company", "nif_seller", "nif_buyer", "invoice_number", "date", "total", "iva_amount", "address")
 NO_CATEGORY = "sem categoria"
 SORTS = {"date": "COALESCE(invoice_date, substr(read_at, 1, 10))", "read_at": "read_at",
          "total": "total_value", "company": "company"}
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+# The thumbnails kept: data: URLs of these types only (an SVG could carry a script).
+THUMB_PREFIXES = tuple(f"data:{media};base64," for media in IMAGE_TYPES)
 
 # Small columns first and the JSON last: SQLite reads a row from its start, so a
 # column after a large value would mean walking that value's overflow pages.
@@ -59,6 +63,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     has_photo    INTEGER NOT NULL DEFAULT 0,
     has_thumb    INTEGER NOT NULL DEFAULT 0,
     is_unique    INTEGER NOT NULL DEFAULT 1,
+    search_text  TEXT NOT NULL DEFAULT '',
     data         TEXT NOT NULL
 );
 """
@@ -108,6 +113,30 @@ def _doc_key(fields: dict[str, Any]) -> str | None:
     number = re.sub(r"\s+", "", str(fields.get("invoice_number") or "")).lower()
     total = _amount(str(fields.get("total") or ""))
     return f"{nif}|{number}|{total:.2f}" if nif and number and total is not None else None
+
+
+def fold(text: str) -> str:
+    """Text as the search compares it: no accents, lower case, single spaces
+    ("PÃO  de Ló" -> "pao de lo"). The site's store (site/src/server/store.ts) folds the same way."""
+    plain = "".join(char for char in unicodedata.normalize("NFKD", text)
+                    if not unicodedata.category(char).startswith("M"))
+    return " ".join(plain.lower().split())
+
+
+def search_text(reading: dict[str, Any]) -> str:
+    """The values a search looks in (never the JSON's key names, which every
+    reading has): the seller, the tax IDs, the invoice number, the items, the
+    file name and the category, folded and joined by a space."""
+    fields = reading.get("fields") or {}
+    values = [fields.get(field) for field in ("company", "nif_seller", "nif_buyer", "invoice_number")]
+    values += [item.get("description") for item in reading.get("items") or [] if isinstance(item, dict)]
+    values += [reading.get("name"), reading.get("receipt_category")]
+    return fold(" ".join(str(value) for value in values if value))
+
+
+def _like(text: str) -> str:
+    """A LIKE pattern for text anywhere (ESCAPE '\\'): its own % and _ match only themselves."""
+    return "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
 
 
 class StoreError(ValueError):
@@ -166,7 +195,8 @@ class Store:
         """Create the tables, or bring an older history to this layout (in one
         transaction, so an interrupted start leaves it as it was). Returns True when
         a VACUUM is worth it. Older layouts: the photo and thumbnail in `readings`
-        itself (with or without the duplicate keys, added in user_version 1)."""
+        itself (with or without the duplicate keys, added in user_version 1);
+        no search_text (before user_version 3)."""
         with self._write() as db:
             old = self._columns("readings")
             if "photo" in old:
@@ -174,6 +204,12 @@ class Store:
                 moved = True
             else:
                 moved = False
+                if old and "search_text" not in old:
+                    db.execute("ALTER TABLE readings ADD COLUMN search_text TEXT NOT NULL DEFAULT ''")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 3 and old:
+                rows = db.execute("SELECT id, data FROM readings").fetchall()
+                db.executemany("UPDATE readings SET search_text = ? WHERE id = ?",
+                               [(search_text(json.loads(row["data"])), row["id"]) for row in rows])
             db.execute("DROP VIEW IF EXISTS unique_ids")
             db.execute("DROP VIEW IF EXISTS unique_photos")
             for statement in SCHEMA.split(";"):
@@ -241,6 +277,8 @@ class Store:
             except (binascii.Error, ValueError) as error:
                 raise StoreError("photo_base64 is not valid base64.") from error
         thumb = str(reading.pop("thumb", "") or "")
+        if thumb and not thumb.startswith(THUMB_PREFIXES):
+            raise StoreError("The thumbnail must be a JPEG, PNG or WebP data: URL.")
         for key in ("has_photo", "has_thumb", "duplicate", "updated_at"):  # the store's own answers
             reading.pop(key, None)
         reading["fields"] = {field: str(fields.get(field) or "") for field in FIELDS}
@@ -260,20 +298,20 @@ class Store:
             db.execute(
                 """INSERT INTO readings
                    (id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date, total_value,
-                    iva_value, category, edited, photo_key, doc_key, has_photo, has_thumb, data)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    iva_value, category, edited, photo_key, doc_key, has_photo, has_thumb, search_text, data)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET
                      read_at = excluded.read_at, updated_at = excluded.updated_at, name = excluded.name,
                      model_id = excluded.model_id, company = excluded.company, nif_seller = excluded.nif_seller,
                      invoice_date = excluded.invoice_date, total_value = excluded.total_value,
                      iva_value = excluded.iva_value, category = excluded.category, edited = excluded.edited,
                      photo_key = excluded.photo_key, doc_key = excluded.doc_key, has_photo = excluded.has_photo,
-                     has_thumb = excluded.has_thumb, data = excluded.data""",
+                     has_thumb = excluded.has_thumb, search_text = excluded.search_text, data = excluded.data""",
                 (reading_id, read_at, _now(), str(reading.get("name") or ""), str((model or {}).get("id") or ""),
                  reading["fields"]["company"], reading["fields"]["nif_seller"], _iso_date(reading["fields"]["date"]),
                  _amount(reading["fields"]["total"]), _amount(reading["fields"]["iva_amount"]),
                  category or None, int(bool(reading.get("edited"))), photo_key, doc_key,
-                 int(has_photo), int(has_thumb), json.dumps(reading, ensure_ascii=False)))
+                 int(has_photo), int(has_thumb), search_text(reading), json.dumps(reading, ensure_ascii=False)))
             if photo is not None and thumb:
                 db.execute("""INSERT INTO photos (id, thumb, photo) VALUES (?, ?, ?) ON CONFLICT(id)
                               DO UPDATE SET thumb = excluded.thumb, photo = excluded.photo""",
@@ -351,10 +389,9 @@ class Store:
 
     def _where(self, q: str = "", category: str = "", date_from: str = "", date_to: str = "") -> tuple[str, list[Any]]:
         clauses, values = [UNIQUE], []
-        if q.strip():
-            clauses.append("(company LIKE ? OR nif_seller LIKE ? OR name LIKE ? OR data LIKE ?)")
-            like = f"%{q.strip()}%"
-            values += [like, like, like, like]
+        if fold(q):
+            clauses.append("search_text LIKE ? ESCAPE '\\'")
+            values.append(_like(fold(q)))
         if category:
             if category == NO_CATEGORY:
                 clauses.append("category IS NULL")

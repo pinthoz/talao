@@ -423,15 +423,17 @@ def load_runtime(
     min_pixels: int,
     max_pixels: int,
     server_url: str = DEFAULT_SERVER_URL,
+    timeout: float = 600,
 ) -> tuple[LlamaServerModel, Any]:
     """The llama-server model and the processor (chat template and resize rule) of ``adapter``.
 
     ``adapter`` is a model's processor folder (models/<id>/processor): the
     LoRA adapter's config, the tokenizer files and the image processor's.
+    ``timeout`` is each request's, in seconds.
     """
 
     processor = load_processor(adapter, min_pixels=min_pixels, max_pixels=max_pixels)
-    return LlamaServerModel(server_url), processor
+    return LlamaServerModel(server_url, timeout=timeout), processor
 
 
 def predict_invoice_image(

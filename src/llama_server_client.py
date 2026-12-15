@@ -25,10 +25,31 @@ from qwen_processor import image_sizer
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8089"
 HF_IMAGE_PLACEHOLDER = "<|vision_start|><|image_pad|><|vision_end|>"
+# The quick checks (/health, /props, /slots) answer from llama-server's HTTP
+# threads, which wait behind running completions; a short timeout there would
+# report a busy, healthy server as down.
+CHECK_TIMEOUT = 3.0
 
 
 class LlamaServerError(RuntimeError):
     pass
+
+
+class ReadingCancelled(Exception):
+    """The reading was given up (its client left, or another part of it failed):
+    its remaining calls to llama-server are skipped."""
+
+
+# Completions this process sends llama-server at once, per server: no more than
+# its slots, whatever the number of readings. More would only queue inside
+# llama-server, holding the HTTP threads its health checks need.
+_slot_lock = threading.Lock()
+_free_slots: dict[tuple[str, int], threading.BoundedSemaphore] = {}
+
+
+def _slots_for(url: str, slots: int) -> threading.BoundedSemaphore:
+    with _slot_lock:
+        return _free_slots.setdefault((url, slots), threading.BoundedSemaphore(slots))
 
 
 def _request_json(url: str, body: dict[str, Any] | None = None, timeout: float = 600) -> Any:
@@ -48,14 +69,14 @@ def _request_json(url: str, body: dict[str, Any] | None = None, timeout: float =
         ) from error
 
 
-def llama_server_available(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5) -> bool:
+def llama_server_available(url: str = DEFAULT_SERVER_URL, timeout: float = CHECK_TIMEOUT) -> bool:
     try:
         return _request_json(f"{url}/health", timeout=timeout).get("status") == "ok"
     except (LlamaServerError, ValueError, AttributeError):
         return False
 
 
-def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5) -> str | None:
+def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = CHECK_TIMEOUT) -> str | None:
     """Return the file name of the GGUF model the server holds, or None when it cannot be read."""
     try:
         model_path = _request_json(f"{url}/props", timeout=timeout).get("model_path") or ""
@@ -64,7 +85,7 @@ def llama_server_model_file(url: str = DEFAULT_SERVER_URL, timeout: float = 0.5)
     return model_path.replace("\\", "/").rsplit("/", 1)[-1] or None
 
 
-def llama_server_busy(url: str = DEFAULT_SERVER_URL, timeout: float = 1.0) -> bool | None:
+def llama_server_busy(url: str = DEFAULT_SERVER_URL, timeout: float = CHECK_TIMEOUT) -> bool | None:
     """True when a slot is generating (a reading, maybe from another app behind the
     tunnel), False when all are idle, None when llama-server does not say (not
     running, or started with --no-slots)."""
@@ -147,6 +168,7 @@ class LlamaServerModel:
         self.model_path = props.get("model_path", "")
         # Requests the server decodes at the same time (scripts/start_llama_server.ps1 -Parallel).
         self.slots = max(1, int(props.get("total_slots", 1)))
+        self._slots_free = _slots_for(self.url, self.slots)
         self.last_timings: dict[str, Any] = {}
         self._encoded: dict[tuple[int, tuple[int, int]], tuple[weakref.ref, Future]] = {}
         self._encoded_lock = threading.Lock()
@@ -167,7 +189,24 @@ class LlamaServerModel:
             "cache_prompt": False,
         }
 
-    def generate_text_only(self, prompt: str, max_new_tokens: int) -> Completion:
+    def complete(self, body: dict[str, Any], cancel: threading.Event | None = None) -> dict[str, Any]:
+        """POST /completion once one of the server's slots is free in this process.
+
+        ``cancel`` set (before or while waiting) raises ReadingCancelled instead.
+        """
+
+        while not self._slots_free.acquire(timeout=0.25):
+            if cancel is not None and cancel.is_set():
+                raise ReadingCancelled()
+        try:
+            if cancel is not None and cancel.is_set():
+                raise ReadingCancelled()
+            return _request_json(f"{self.url}/completion", body, timeout=self.timeout)
+        finally:
+            self._slots_free.release()
+
+    def generate_text_only(self, prompt: str, max_new_tokens: int, *,
+                           cancel: threading.Event | None = None) -> Completion:
         """Greedy completion of a prompt without an image (same sampling as ``generate``)."""
 
         if HF_IMAGE_PLACEHOLDER in prompt:
@@ -181,8 +220,7 @@ class LlamaServerModel:
             "seed": 0,
             "cache_prompt": False,
         }
-        result = _request_json(f"{self.url}/completion", body, timeout=self.timeout)
-        return Completion.from_response(result)
+        return Completion.from_response(self.complete(body, cancel))
 
     def encoded_image(self, image: Image.Image, size: tuple[int, int]) -> bytes:
         """``image`` resized to ``size`` as PNG, encoded once while the image lives.
@@ -221,7 +259,7 @@ class LlamaServerModel:
         return future.result()
 
     def generate(self, processor: Any, prompt: str, image: Image.Image, max_new_tokens: int,
-                 *, max_pixels: int | None = None) -> Completion:
+                 *, max_pixels: int | None = None, cancel: threading.Event | None = None) -> Completion:
         """Greedy completion of ``prompt`` with ``image`` at most ``max_pixels`` (the processor's budget if None).
 
         The budget is an argument, not processor state, so one processor
@@ -231,11 +269,7 @@ class LlamaServerModel:
         size = processor_image_size(processor, image, max_pixels)
         image_png = self.encoded_image(image, size)
         started = time.perf_counter()
-        result = _request_json(
-            f"{self.url}/completion",
-            self.request_body(prompt, image_png, max_new_tokens),
-            timeout=self.timeout,
-        )
+        result = self.complete(self.request_body(prompt, image_png, max_new_tokens), cancel)
         self.last_timings = {
             **result.get("timings", {}),
             "request_seconds": time.perf_counter() - started,

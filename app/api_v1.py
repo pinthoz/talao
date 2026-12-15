@@ -20,8 +20,8 @@ TALAO_API_KEY (optional) makes /v1/extract and /v1/models require
 ("https://app.example,http://localhost:3000", or "*") lets web pages on other
 origins call the API (/v1 only) from the browser.
 
-At most TALAO_MAX_READINGS (12) readings run or wait at once; more get 503
-"busy". A model server that does not answer is 503 "model_server_down".
+At most TALAO_MAX_READINGS (12; 6 with --api-only) readings run or wait at once;
+more get 503 "busy". A model server that does not answer is 503 "model_server_down".
 
 This module holds the request parsing, the response models and the response
 shaping; server.py wires them into FastAPI. No model code, so it is tested

@@ -1,15 +1,18 @@
 """Histories written by older versions open with the current Store, nothing lost."""
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+# The app's data in a temporary folder, never data/ (the real history).
+os.environ["TALAO_DATA"] = str(Path(tempfile.gettempdir()) / "talao-tests")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from store import Store  # noqa: E402
+from store import SCHEMA_VERSION, Store  # noqa: E402
 
 # The layout before the photos moved to their own table (app/store.py at 446f840).
 OLD_SCHEMA = """
@@ -123,7 +126,10 @@ class MigrationTest(unittest.TestCase):
         columns = {row[1] for row in store._db.execute("PRAGMA table_info(readings)")}
         self.assertNotIn("photo", columns)
         self.assertNotIn("thumb", columns)
-        self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        # the search looks in the values, folded
+        self.assertEqual([r["id"] for r in store.search(q="CAFE")["readings"]], ["e"])
+        self.assertEqual(store.search(q="nif")["total"], 0)
         self.assertEqual(store._db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
     def migrate(self, version):
@@ -148,6 +154,23 @@ class MigrationTest(unittest.TestCase):
 
     def test_from_before_the_duplicate_keys(self):
         self.migrate(0)
+
+    def test_from_user_version_2(self):
+        """The photos already apart, but no search_text: it is filled from each reading."""
+        store = Store(self.path)
+        store.save({**old_reading("a", "Pão Quente", "2,00"), "items": [{"description": "Broa de Milho"}]})
+        store.save(old_reading("b", "loja", "3,00"))
+        store._db.execute("ALTER TABLE readings DROP COLUMN search_text")
+        store._db.execute("PRAGMA user_version = 2")
+        store._db.close()
+        store = Store(self.path)
+        try:
+            self.assertEqual([r["id"] for r in store.search(q="pao quente")["readings"]], ["a"])
+            self.assertEqual([r["id"] for r in store.search(q="BROA")["readings"]], ["a"])
+            self.assertEqual(store.search(q="total")["total"], 0)
+            self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        finally:
+            store._db.close()
 
 
 if __name__ == "__main__":
