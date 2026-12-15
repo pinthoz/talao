@@ -10,9 +10,11 @@ import type { Reading, ReadingsPage, Stats } from "@/lib/types";
 import { query, transaction, type Query } from "./db";
 import { hiddenSql } from "./hidden";
 import { HttpError } from "./http";
+import { normalise, searchText } from "./search-text";
 
 const FIELDS = ["company", "nif_seller", "nif_buyer", "invoice_number", "date", "total", "iva_amount", "address"] as const;
 export const NO_CATEGORY = "sem categoria";
+/** The day a reading counts on. scripts/migrate.mts indexes this same expression (readings_list). */
 const DAY = "COALESCE(invoice_date, (read_at AT TIME ZONE 'UTC')::date)";
 const SORTS: Record<string, string> = { date: DAY, read_at: "read_at", total: "total_value", company: "company" };
 
@@ -64,8 +66,84 @@ async function refreshHidden(run: Query, userId: string): Promise<void> {
   await run(hiddenSql(true), [userId]);
 }
 
+// readings.search_text comes with a migration (scripts/migrate.mts). Until it has
+// run, saves leave it out and the search works as before; once it is there, this
+// instance sees it within a minute (and then stops asking).
+const SEARCH_RECHECK_MS = 60_000;
+let searchColumn: { ok: boolean; at: number } | null = null;
+
+async function hasSearchText(): Promise<boolean> {
+  if (searchColumn && (searchColumn.ok || Date.now() - searchColumn.at < SEARCH_RECHECK_MS)) return searchColumn.ok;
+  const [row] = await query<{ ok: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_attribute
+                     WHERE attrelid = to_regclass('readings') AND attname = 'search_text' AND NOT attisdropped) AS ok`);
+  searchColumn = { ok: Boolean(row?.ok), at: Date.now() };
+  return searchColumn.ok;
+}
+
 // -- writing -------------------------------------------------------------------------
-type Incoming = Partial<StoredReading> & { photo_base64?: string; [key: string]: unknown };
+type Json = Record<string, unknown>;
+/** A reading as readings.data keeps it: the thumbnail has its own column. */
+type Kept = Omit<Reading, "thumb">;
+
+/** readings.data at most this large (the pages' readings are 1–10 KB), and this many item lines. */
+const DATA_LIMIT = 64 * 1024;
+const ITEMS_LIMIT = 200;
+
+const isObject = (value: unknown): value is Json => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+/** A text field: a string as it is, a number as text, anything else empty. */
+const text = (value: unknown) =>
+  (typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : "");
+const flag = (value: unknown) => (typeof value === "boolean" ? value : null);
+const finite = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/**
+ * The reading as kept: only the keys the pages send (lib/types.ts Reading, less the
+ * thumbnail and the server's own flags), each with its type. Anything else in the
+ * request is dropped, so an account cannot fill the database with arbitrary JSON.
+ */
+function cleanReading(incoming: Json, fields: Json, id: string, when: string): Kept {
+  if (incoming.items !== undefined && incoming.items !== null && !Array.isArray(incoming.items)) {
+    throw new HttpError(400, "Os artigos da fatura têm de ser uma lista.");
+  }
+  const rawItems = Array.isArray(incoming.items) ? (incoming.items as unknown[]) : null;
+  if (rawItems && rawItems.length > ITEMS_LIMIT) throw new HttpError(413, `A fatura tem artigos a mais (máximo ${ITEMS_LIMIT}).`);
+  if (rawItems && !rawItems.every(isObject)) throw new HttpError(400, "Cada artigo da fatura tem de ser um objeto.");
+  const items = rawItems ? (rawItems as Json[]).map((item) => ({
+    description: text(item.description), quantity: text(item.quantity), amount: text(item.amount),
+    category: text(item.category), section: text(item.section),
+  })) : null;
+  const model = isObject(incoming.model) ? incoming.model : {};
+  const validity = isObject(incoming.nif_valid) ? incoming.nif_valid : {};
+  const check = isObject(incoming.items_check) ? incoming.items_check : null;
+  const orientation = isObject(incoming.orientation) ? incoming.orientation : null;
+  const seconds = isObject(incoming.seconds) ? incoming.seconds : {};
+  const missing = check ? finite(check.missing_amounts) : undefined;
+  const orientationSeconds = finite(seconds.orientation);
+  const fieldsSeconds = finite(seconds.fields);
+  return {
+    id,
+    when,
+    name: text(incoming.name),
+    model: { id: text(model.id), name: text(model.name) },
+    fields: Object.fromEntries(FIELDS.map((field) => [field, text(fields[field])])) as Reading["fields"],
+    nif_valid: { nif_seller: flag(validity.nif_seller), nif_buyer: flag(validity.nif_buyer) },
+    items,
+    items_check: check ? {
+      items_sum: text(check.items_sum), total: text(check.total), matches_total: flag(check.matches_total),
+      ...(missing !== undefined ? { missing_amounts: missing } : {}),
+    } : null,
+    receipt_category: typeof incoming.receipt_category === "string" ? incoming.receipt_category : null,
+    rotation: finite(incoming.rotation) ?? 0,
+    ...(orientation ? { orientation: typeof orientation.method === "string" ? { method: orientation.method } : {} } : {}),
+    seconds: {
+      ...(orientationSeconds !== undefined ? { orientation: orientationSeconds } : {}),
+      ...(fieldsSeconds !== undefined ? { fields: fieldsSeconds } : {}),
+      total: finite(seconds.total) ?? 0,
+    },
+    ...(typeof incoming.edited === "boolean" ? { edited: incoming.edited } : {}),
+  };
+}
 
 /** The thumbnails the pages make (lib/image.ts): a small JPEG, PNG or WebP as a data URL. */
 const THUMB = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -80,60 +158,61 @@ function quotaMb(): number {
   return Number.isFinite(mb) && mb > 0 ? mb : 200;
 }
 
+const quotaBytes = () => Math.round(quotaMb() * 1024 * 1024);
+
 export async function save(userId: string, incoming: unknown): Promise<Reading> {
-  if (!incoming || typeof incoming !== "object") throw new HttpError(400, "Pedido inválido.");
-  const reading = { ...(incoming as Incoming) };
-  const id = String(reading.id ?? "").trim();
+  if (!isObject(incoming)) throw new HttpError(400, "Pedido inválido.");
+  const id = String(incoming.id ?? "").trim();
   if (!id || id.length > 200) throw new HttpError(400, "A fatura precisa de um id.");
-  if (!reading.fields || typeof reading.fields !== "object") throw new HttpError(400, "A fatura precisa dos campos.");
+  if (!isObject(incoming.fields)) throw new HttpError(400, "A fatura precisa dos campos.");
 
   let photo: Buffer | null = null;
-  if (reading.photo_base64) {
-    photo = Buffer.from(String(reading.photo_base64).split(",").pop() ?? "", "base64");
+  if (incoming.photo_base64) {
+    photo = Buffer.from(String(incoming.photo_base64).split(",").pop() ?? "", "base64");
     if (!photo.length) throw new HttpError(400, "A foto não é base64 válido.");
     if (photo[0] !== 0xff || photo[1] !== 0xd8 || photo[2] !== 0xff) throw new HttpError(415, "A foto guardada tem de ser JPEG.");
   }
-  const thumb = String(reading.thumb ?? "");
+  const thumb = String(incoming.thumb ?? "");
   if (thumb) {
     const match = THUMB.exec(thumb);
     if (!match) throw new HttpError(400, "A miniatura tem de ser uma imagem JPEG, PNG ou WebP.");
     if (Buffer.byteLength(match[2], "base64") > THUMB_LIMIT) throw new HttpError(413, "A miniatura é demasiado grande (máximo 100 KB).");
   }
-  delete reading.photo_base64;
-  delete reading.thumb;
-  delete reading.has_photo;
-  delete reading.has_thumb;
-  delete reading.duplicate; // set by the server on each answer, never kept
-  delete reading.updated_at;
-  const raw = reading.fields as Record<string, unknown>;
-  reading.fields = Object.fromEntries(FIELDS.map((field) => [field, String(raw[field] ?? "")])) as Reading["fields"];
-  const readAt = Number.isNaN(Date.parse(String(reading.when ?? ""))) ? new Date().toISOString() : String(reading.when);
-  reading.when = readAt;
+  const readAt = Number.isNaN(Date.parse(String(incoming.when ?? ""))) ? new Date().toISOString() : String(incoming.when);
+  const reading = cleanReading(incoming, incoming.fields, id, readAt);
   const f = reading.fields;
   const data = JSON.stringify(reading);
+  const dataBytes = Buffer.byteLength(data);
+  if (dataBytes > DATA_LIMIT) throw new HttpError(413, "A fatura tem texto a mais para guardar (máximo 64 KB, sem a foto).");
+  const withSearch = await hasSearchText();
 
   // One transaction, one account at a time: the duplicate flag is right even when a
   // batch saves several readings of the same invoice at once.
   const hidden = await transaction(async (run) => {
     await lockAccount(run, userId);
-    // New images count against the account's space; an edit of the fields always passes.
-    if (photo || thumb) {
-      const [usage] = await run<{ others: string; photo: string; thumb: string }>(
-        `SELECT COALESCE(SUM(${SIZE}) FILTER (WHERE id <> $2), 0) AS others,
-                COALESCE(SUM(COALESCE(octet_length(photo), 0)) FILTER (WHERE id = $2), 0) AS photo,
-                COALESCE(SUM(octet_length(thumb)) FILTER (WHERE id = $2), 0) AS thumb
-           FROM readings WHERE user_id = $1`, [userId, id]);
-      const needed = Number(usage.others) + (photo ? photo.length : Number(usage.photo))
-        + (thumb ? Buffer.byteLength(thumb) : Number(usage.thumb)) + Buffer.byteLength(data);
-      if (needed > quotaMb() * 1024 * 1024) {
-        throw new HttpError(413, `A tua conta já usa o espaço todo (${quotaMb()} MB). Apaga faturas antigas ou repetidas para guardar mais.`);
-      }
+    // Every save counts against the account's space. Past it, only a save that does
+    // not grow the account passes: an edit of a reading already kept, with no more
+    // text than before (the old and the new JSON both measured as Postgres writes them).
+    const [usage] = await run<{ others: string; photo: string; thumb: string; data: string; incoming: string }>(
+      `SELECT COALESCE(SUM(${SIZE}) FILTER (WHERE id <> $2), 0) AS others,
+              COALESCE(SUM(COALESCE(octet_length(photo), 0)) FILTER (WHERE id = $2), 0) AS photo,
+              COALESCE(SUM(octet_length(thumb)) FILTER (WHERE id = $2), 0) AS thumb,
+              COALESCE(SUM(octet_length(data::text)) FILTER (WHERE id = $2), 0) AS data,
+              octet_length($3::jsonb::text) AS incoming
+         FROM readings WHERE user_id = $1`, [userId, id, data]);
+    const others = Number(usage.others);
+    const before = others + Number(usage.photo) + Number(usage.thumb) + Number(usage.data);
+    const needed = others + (photo ? photo.length : Number(usage.photo))
+      + (thumb ? Buffer.byteLength(thumb) : Number(usage.thumb)) + Number(usage.incoming);
+    if (needed > quotaBytes() && needed > before) {
+      throw new HttpError(413, `A tua conta já usa o espaço todo (${quotaMb()} MB). Apaga faturas antigas ou repetidas para guardar mais.`);
     }
     // An edit (no photo, no thumb) keeps the ones it had.
+    const search = withSearch ? [", search_text", ", $18", ", search_text = EXCLUDED.search_text"] : ["", "", ""];
     await run(
       `INSERT INTO readings (user_id, id, read_at, updated_at, name, model_id, company, nif_seller, invoice_date,
-                             total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key)
-       VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                             total_value, iva_value, category, edited, data, thumb, photo, photo_key, doc_key${search[0]})
+       VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17${search[1]})
        ON CONFLICT (user_id, id) DO UPDATE SET
          read_at = EXCLUDED.read_at, updated_at = now(), name = EXCLUDED.name, model_id = EXCLUDED.model_id,
          company = EXCLUDED.company, nif_seller = EXCLUDED.nif_seller, invoice_date = EXCLUDED.invoice_date,
@@ -141,10 +220,11 @@ export async function save(userId: string, incoming: unknown): Promise<Reading> 
          edited = EXCLUDED.edited, data = EXCLUDED.data,
          thumb = CASE WHEN EXCLUDED.thumb = '' THEN readings.thumb ELSE EXCLUDED.thumb END,
          photo = COALESCE(EXCLUDED.photo, readings.photo),
-         photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key`,
-      [userId, id, readAt, String(reading.name ?? ""), String(reading.model?.id ?? ""), f.company, f.nif_seller,
+         photo_key = COALESCE(EXCLUDED.photo_key, readings.photo_key), doc_key = EXCLUDED.doc_key${search[2]}`,
+      [userId, id, readAt, reading.name, reading.model.id, f.company, f.nif_seller,
        isoDate(f.date), amount(f.total), amount(f.iva_amount), reading.receipt_category || null, Boolean(reading.edited),
-       data, thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f)],
+       data, thumb, photo, photo ? createHash("md5").update(photo).digest("hex") : null, docKey(f),
+       ...(withSearch ? [searchText(reading)] : [])],
     );
     await refreshHidden(run, userId);
     const [row] = await run<{ hidden: boolean }>("SELECT hidden FROM readings WHERE user_id = $1 AND id = $2", [userId, id]);
@@ -231,12 +311,26 @@ export async function thumbImage(userId: string, id: string): Promise<{ type: st
   return data.length ? { type: match[1], data } : null;
 }
 
-function where(userId: string, filters: Filters): [string, unknown[]] {
+/** `%text%` for LIKE, with the text's own \ % _ taken literally. */
+const contains = (value: string) => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+
+/**
+ * The WHERE of a list. The search looks in search_text (values only, without
+ * accents or case; see search-text.ts); a row saved before that column was filled
+ * (search_text NULL), or a database not yet migrated, is searched as before.
+ */
+function where(userId: string, filters: Filters, withSearch: boolean): [string, unknown[]] {
   const clauses = ["user_id = $1", "NOT hidden"];
   const values: unknown[] = [userId];
-  const add = (clause: (n: string) => string, value: unknown) => { values.push(value); clauses.push(clause(`$${values.length}`)); };
+  const param = (value: unknown) => { values.push(value); return `$${values.length}`; };
+  const add = (clause: (n: string) => string, value: unknown) => { clauses.push(clause(param(value))); };
   const q = (filters.q ?? "").trim();
-  if (q) add((n) => `(company ILIKE ${n} OR nif_seller ILIKE ${n} OR name ILIKE ${n} OR data::text ILIKE ${n})`, `%${q.replace(/[\\%_]/g, "\\$&")}%`);
+  const before = (n: string) => `(company ILIKE ${n} OR nif_seller ILIKE ${n} OR name ILIKE ${n} OR data::text ILIKE ${n})`;
+  const term = withSearch ? normalise(q) : "";
+  if (term) {
+    const normalised = param(contains(term));
+    clauses.push(`(search_text LIKE ${normalised} OR (search_text IS NULL AND ${before(param(contains(q)))}))`);
+  } else if (q) add(before, contains(q));
   if (filters.category === NO_CATEGORY) clauses.push("category IS NULL");
   else if (filters.category) add((n) => `category = ${n}`, filters.category);
   if (validDay(filters.date_from)) add((n) => `${DAY} >= ${n}::date`, filters.date_from);
@@ -244,8 +338,13 @@ function where(userId: string, filters: Filters): [string, unknown[]] {
   return [` WHERE ${clauses.join(" AND ")}`, values];
 }
 
+/** where(), asking whether search_text exists only when there is something to search. */
+async function whereFor(userId: string, filters: Filters): Promise<[string, unknown[]]> {
+  return where(userId, filters, (filters.q ?? "").trim() ? await hasSearchText() : false);
+}
+
 export async function search(userId: string, filters: Filters, sort = "date", order = "desc", limit = 50, offset = 0): Promise<ReadingsPage> {
-  const [clause, values] = where(userId, filters);
+  const [clause, values] = await whereFor(userId, filters);
   const direction = order === "asc" ? "ASC" : "DESC";
   const column = SORTS[sort] ?? SORTS.date;
   const [summary] = await query<{ total: string; sum: number | null }>(
@@ -266,13 +365,13 @@ const WALKS: Record<"date" | "read_at", (desc: boolean) => SortKey[]> = {
 };
 
 /**
- * Every matching reading, `size` at a time (no thumbnails), for exports and sums.
+ * Every matching reading, `size` at a time (no thumbnails), for exports.
  * Each page starts after the last row of the one before (keyset), not at an
  * offset, so it costs the same however far in it is.
  */
 export async function* pages(userId: string, filters: Filters, sort: "date" | "read_at" = "date", order = "asc", size = 250): AsyncGenerator<StoredReading[]> {
   const keys = WALKS[sort](order === "desc");
-  const [clause, values] = where(userId, filters);
+  const [clause, values] = await whereFor(userId, filters);
   const orderBy = keys.map((key) => `${key.sql} ${key.desc ? "DESC" : "ASC"}`).join(", ");
   // The keys come back as text, so a timestamp keeps its microseconds.
   const keyColumns = keys.map((key, i) => `(${key.sql})::text AS k${i}`).join(", ");
@@ -297,69 +396,145 @@ export async function* pages(userId: string, filters: Filters, sort: "date" | "r
   }
 }
 
-export async function storage(userId: string): Promise<{ path: string; bytes: number; readings: number }> {
+/**
+ * The account's space, counted as the quota counts it: every reading it keeps,
+ * the repeated ones (hidden from the lists) too. `quota_bytes` is the limit.
+ */
+export async function storage(userId: string): Promise<{ path: string; bytes: number; readings: number; quota_bytes: number }> {
   const [row] = await query<{ readings: string; bytes: string | null }>(
     `SELECT COUNT(*) AS readings,
             SUM(${SIZE}) AS bytes
-       FROM readings WHERE user_id = $1 AND NOT hidden`, [userId]);
-  return { path: "", bytes: Number(row.bytes ?? 0), readings: Number(row.readings) };
+       FROM readings WHERE user_id = $1`, [userId]);
+  return { path: "", bytes: Number(row.bytes ?? 0), readings: Number(row.readings), quota_bytes: quotaBytes() };
 }
 
 // -- spending ------------------------------------------------------------------------
-function splitByCategory(reading: Reading, total: number): [string, number][] {
-  const lines = (reading.items ?? [])
-    .map((item) => [item.category || NO_CATEGORY, amount(item.amount) ?? 0] as [string, number])
+/** A reading's total split by category: by its item lines (scaled to the total) when it has any. */
+export function splitByCategory(items: unknown, receiptCategory: string | null | undefined, total: number): [string, number][] {
+  const lines = (Array.isArray(items) ? items : [])
+    .filter(isObject)
+    .map((item) => [text(item.category) || NO_CATEGORY, amount(item.amount) ?? 0] as [string, number])
     .filter(([, value]) => value > 0);
   const lineSum = lines.reduce((sum, [, value]) => sum + value, 0);
   if (lines.length && total > 0) return lines.map(([category, value]) => [category, value * (total / lineSum)]);
-  return [[reading.receipt_category || NO_CATEGORY, total]];
+  return [[receiptCategory || NO_CATEGORY, total]];
 }
 
-export async function stats(userId: string, dateFrom = "", dateTo = ""): Promise<Stats> {
+/**
+ * One row of the spending query. `first` is the place (rn, then the position in
+ * the reading's split) where a walk by day, read_at DESC, id first meets the
+ * group: groups with the same rounded total keep that order, as they did when
+ * this was summed reading by reading.
+ */
+export interface SpendingRow {
+  kind: "all" | "day" | "month" | "company" | "category" | "items";
+  key: string | null;
+  total: string | number | null;
+  n: string | number;
+  first: string | number | null;
+  iva?: string | number | null;
+  first_day?: string | null;
+  last_day?: string | null;
+  items?: unknown;
+}
+
+/** Stats from the spending query's rows (pure, so it can be checked without a database). */
+export function spending(rows: SpendingRow[]): Stats {
+  type Entry = { total: number; count: number; first: [number, number] };
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const before = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+  const bump = (table: Map<string, Entry>, key: string, value: number, count: number, first: [number, number]) => {
+    const entry = table.get(key);
+    if (!entry) { table.set(key, { total: value, count, first }); return; }
+    entry.total += value;
+    entry.count += count;
+    if (before(first, entry.first)) entry.first = first;
+  };
+  const ordered = <K extends string>(table: Map<string, Entry>, key: K) =>
+    [...table].sort(([, a], [, b]) => (before(a.first, b.first) ? -1 : before(b.first, a.first) ? 1 : 0))
+      .map(([name, entry]) => ({ [key]: name, total: round(entry.total), count: entry.count }) as Record<K, string> & { total: number; count: number });
+
   let count = 0;
   let total = 0;
   let iva = 0;
-  const byCategory = new Map<string, [number, number]>();
-  const byMonth = new Map<string, [number, number]>();
-  const byDay = new Map<string, [number, number]>();
-  const byCompany = new Map<string, [number, number]>();
-  const bump = (table: Map<string, [number, number]>, key: string, value: number, count = 1) => {
-    const entry = table.get(key) ?? [0, 0];
-    entry[0] += value;
-    entry[1] += count;
-    table.set(key, entry);
-  };
-  const days: string[] = [];
-  for await (const page of pages(userId, { date_from: dateFrom, date_to: dateTo })) for (const reading of page) {
-    count += 1;
-    const value = amount(reading.fields.total) ?? 0;
-    total += value;
-    iva += amount(reading.fields.iva_amount) ?? 0;
-    const day = isoDate(reading.fields.date) ?? reading.when.slice(0, 10);
-    days.push(day);
-    bump(byMonth, day.slice(0, 7), value);
-    bump(byDay, day, value);
-    bump(byCompany, reading.fields.company.trim() || "sem emitente", value);
-    const split = splitByCategory(reading, value);
-    split.forEach(([category, part]) => bump(byCategory, category, part, 0));
-    new Set(split.map(([category]) => category)).forEach((category) => bump(byCategory, category, 0));
+  let firstDate: string | null = null;
+  let lastDate: string | null = null;
+  const byDay: Stats["by_day"] = [];
+  const byMonth: Stats["by_month"] = [];
+  const byCompany = new Map<string, Entry>();
+  const byCategory = new Map<string, Entry>();
+  for (const row of rows) {
+    const value = Number(row.total ?? 0);
+    const n = Number(row.n);
+    const rn = Number(row.first ?? 0);
+    switch (row.kind) {
+      case "all":
+        count = n;
+        total = value;
+        iva = Number(row.iva ?? 0);
+        firstDate = row.first_day ?? null;
+        lastDate = row.last_day ?? null;
+        break;
+      case "day": byDay.push({ day: String(row.key), total: round(value), count: n }); break;
+      case "month": byMonth.push({ month: String(row.key), total: round(value), count: n }); break;
+      case "company": bump(byCompany, String(row.key ?? "").trim() || "sem emitente", value, n, [rn, 0]); break;
+      case "category": bump(byCategory, row.key || NO_CATEGORY, value, n, [rn, 0]); break;
+      case "items": {
+        const split = splitByCategory(row.items, row.key, value);
+        split.forEach(([category, part], i) => bump(byCategory, category, part, 0, [rn, i]));
+        new Set(split.map(([category]) => category)).forEach((category) => bump(byCategory, category, 0, 1, [rn, split.length]));
+        break;
+      }
+    }
   }
-  const round = (value: number) => Math.round(value * 100) / 100;
-  const rows = <K extends string>(table: Map<string, [number, number]>, key: K) =>
-    [...table].map(([name, [value, count]]) => ({ [key]: name, total: round(value), count }) as Record<K, string> & { total: number; count: number });
-  days.sort();
   return {
     count,
     total: round(total),
     iva: round(iva),
     average: count ? round(total / count) : 0,
-    first_date: days[0] ?? null,
-    last_date: days[days.length - 1] ?? null,
-    by_category: rows(byCategory, "category").sort((a, b) => b.total - a.total),
-    by_month: rows(byMonth, "month").sort((a, b) => a.month.localeCompare(b.month)),
-    by_day: rows(byDay, "day").sort((a, b) => a.day.localeCompare(b.day)),
-    top_companies: rows(byCompany, "company").sort((a, b) => b.total - a.total).slice(0, 10),
+    first_date: firstDate,
+    last_date: lastDate,
+    by_category: ordered(byCategory, "category").sort((a, b) => b.total - a.total),
+    by_month: byMonth.sort((a, b) => a.month.localeCompare(b.month)),
+    by_day: byDay.sort((a, b) => a.day.localeCompare(b.day)),
+    top_companies: ordered(byCompany, "company").sort((a, b) => b.total - a.total).slice(0, 10),
   };
+}
+
+/**
+ * The spending view's sums, in one query: counts and sums per day, month, seller
+ * and (for readings without item lines) category are grouped in Postgres; only
+ * the readings with item lines send those lines, to be split here. Amounts are
+ * summed as numeric, then rounded to cents.
+ */
+export async function stats(userId: string, dateFrom = "", dateTo = ""): Promise<Stats> {
+  const [clause, values] = where(userId, { date_from: dateFrom, date_to: dateTo }, false);
+  const noCategory = `$${values.length + 1}`;
+  const rows = await query<SpendingRow & Record<string, unknown>>(
+    `WITH r AS MATERIALIZED (
+       SELECT day, company, category, value, iva, rn, CASE WHEN itemised THEN items END AS items, itemised
+         FROM (SELECT ${DAY} AS day, company, category,
+                      COALESCE(total_value, 0)::numeric AS value, COALESCE(iva_value, 0)::numeric AS iva,
+                      ROW_NUMBER() OVER (ORDER BY ${DAY}, read_at DESC, id) AS rn,
+                      data->'items' AS items,
+                      COALESCE(jsonb_typeof(data->'items') = 'array' AND data->'items' <> '[]'::jsonb, false) AS itemised
+                 FROM readings${clause}) AS chosen)
+     SELECT 'all' AS kind, NULL::text AS key, SUM(value) AS total, COUNT(*) AS n, MIN(rn) AS first, SUM(iva) AS iva,
+            to_char(MIN(day), 'YYYY-MM-DD') AS first_day, to_char(MAX(day), 'YYYY-MM-DD') AS last_day, NULL::jsonb AS items
+       FROM r
+     UNION ALL
+     SELECT 'day', to_char(day, 'YYYY-MM-DD'), SUM(value), COUNT(*), MIN(rn), NULL, NULL, NULL, NULL FROM r GROUP BY day
+     UNION ALL
+     SELECT 'month', to_char(day, 'YYYY-MM'), SUM(value), COUNT(*), MIN(rn), NULL, NULL, NULL, NULL FROM r GROUP BY 2
+     UNION ALL
+     SELECT 'company', company, SUM(value), COUNT(*), MIN(rn), NULL, NULL, NULL, NULL FROM r GROUP BY company
+     UNION ALL
+     SELECT 'category', COALESCE(category, ${noCategory}), SUM(value), COUNT(*), MIN(rn), NULL, NULL, NULL, NULL
+       FROM r WHERE NOT itemised GROUP BY 2
+     UNION ALL
+     SELECT 'items', category, value, 1, rn, NULL, NULL, NULL, items FROM r WHERE itemised`,
+    [...values, NO_CATEGORY]);
+  return spending(rows);
 }
 
 // -- export ------------------------------------------------------------------------
@@ -389,10 +564,11 @@ export async function* csvExport(userId: string, filters: Filters, withItems = f
   let text = "﻿" + csvLine([...head, ...(withItems ? ["artigo", "quantidade", "valor", "categoria do artigo"] : [])]);
   for await (const page of pages(userId, filters, "date", "asc")) {
     for (const reading of page) {
-      const f = reading.fields;
+      const f: Partial<Reading["fields"]> = isObject(reading.fields) ? reading.fields : {};
       const base = [f.date, f.company, f.nif_seller, f.nif_buyer, f.invoice_number, f.total, f.iva_amount,
         reading.receipt_category ?? "", reading.name ?? "", reading.when];
-      const items = reading.items ?? [];
+      // Rows saved before the server checked their shape may hold anything here.
+      const items = (Array.isArray(reading.items) ? reading.items : []).filter((item) => isObject(item));
       if (withItems && items.length) items.forEach((item) => { text += csvLine([...base, item.description, item.quantity, item.amount, item.category]); });
       else text += csvLine([...base, ...(withItems ? ["", "", "", ""] : [])]);
     }

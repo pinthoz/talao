@@ -67,6 +67,15 @@ photo and export belongs to one account; no account sees another's.
 against the production database before deploying a version that changes
 `scripts/migrate.mts`**, then deploy straight away. This one does:
 
+- adds `readings.search_text` (what the history search looks in: the seller, the
+  tax IDs, the invoice number, the item lines, the file name and the category,
+  without accents or case) and fills it for the readings already there. The site
+  works with or without it: before the migration, saves leave it out and the search
+  works as before; rows it is still empty for are searched the old way. Running
+  `npm run db:migrate` again after the deploy fills the rows saved in between;
+- adds the `readings_list` index (the lists' order, the day newest first) and drops
+  `readings_user_date` and `readings_user_hidden_date`, which it replaces;
+
 - adds `readings.hidden` (the repeated-invoice flag, kept up to date on every
   save and delete), fills it with the same rules as before, indexes it with the
   user and date, and drops the `unique_ids` / `unique_photos` views it replaces.
@@ -83,7 +92,10 @@ against the production database before deploying a version that changes
 
 - `TALAO_REGISTER_KEY` (optional) is the only key that can register an address.
   Unset, `TALAO_API_KEY` registers too, as before. When you set it, give the same
-  value to `tunnel.ps1` (it sends it when it has one).
+  value to `tunnel.ps1` (it sends it when it has one). Setting it is safer:
+  `TALAO_API_KEY` passes through Cloudflare on every call.
+- The site never follows a redirect from the model's computer (it answers 502), so
+  a redirect cannot lead the photos and `TALAO_API_KEY` past these checks.
 - `TALAO_MODEL_HOSTS` lists the hosts an address may have, comma-separated, with
   `*.` for any name under a domain. Default: `*.trycloudflare.com`. Only https on
   the default port is taken; IP addresses, `localhost` and local network names are
@@ -101,8 +113,17 @@ against the production database before deploying a version that changes
 - Photos are kept in Postgres, at about 300 KB each. Neon's free 0.5 GB holds about
   1500 readings.
 - Each account has `TALAO_USER_QUOTA_MB` (default 200 MB) for its readings, photos
-  and thumbnails; past it, saving a new photo answers 413. A saved photo must be a
-  JPEG, a thumbnail a JPEG, PNG or WebP data URL of at most 100 KB.
+  and thumbnails, the repeated readings too (`GET /api/storage` answers `bytes`
+  and `quota_bytes`); past it, a save answers 413, except an edit that does not
+  make a reading larger. A saved photo must be a JPEG, a thumbnail a JPEG, PNG or
+  WebP data URL of at most 100 KB.
+- A reading is kept with the keys the pages send only (others are dropped), at most
+  200 item lines and 64 KB of JSON (413 past that).
+- Signing in with a password: at most 10 tries in 15 minutes per address; creating an
+  account: at most 5 an hour (429 past that).
+- Postgres: a connection that does not open in 8 s, a statement in a transaction
+  that runs over 15 s (`SET LOCAL statement_timeout`; Neon's pooler refuses it as a
+  connection option) and any query with no answer in 20 s fail with a server error.
 - History lists carry no thumbnails (`has_thumb`, then
   `GET /api/readings/{id}/thumb`), and the CSV and JSON exports are streamed without
   thumbnails or photos, so neither runs into Vercel's 4.5 MB answer limit.

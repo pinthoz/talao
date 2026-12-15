@@ -26,14 +26,20 @@ export function authOptions(database: Pool): BetterAuthOptions {
     },
     // Counted in Postgres (the "rateLimit" table, made by scripts/migrate.mts), not
     // in each serverless instance's memory, so the limits hold across instances.
-    // better-auth's defaults: 100 requests a minute per address and path, and 3 per
-    // 10 s for sign-in and sign-up. Reading the session is not counted (the pages
-    // ask for it often, and it would be one database write each time).
+    // 100 requests a minute per address and path (better-auth's default); signing in
+    // with a password at most 10 times in 15 minutes, and creating an account at
+    // most 5 times an hour, per address (these replace better-auth's 3 per 10 s for
+    // those two paths). Reading the session is not counted (the pages ask for it
+    // often, and it would be one database write each time).
     rateLimit: {
       storage: "database",
       window: 60,
       max: 100,
-      customRules: { "/get-session": false },
+      customRules: {
+        "/get-session": false,
+        "/sign-in/email": { window: 15 * 60, max: 10 },
+        "/sign-up/email": { window: 60 * 60, max: 5 },
+      },
     },
     databaseHooks: {
       user: {

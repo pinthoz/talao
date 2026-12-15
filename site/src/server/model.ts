@@ -75,17 +75,26 @@ const timedOut = (error: unknown) => (error as { name?: unknown } | null)?.name 
 async function call(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
   const base = await modelUrl();
   if (!base) throw new HttpError(503, PC_OFF);
+  let response: Response;
   try {
-    return await fetch(`${base}${path}`, {
+    response = await fetch(`${base}${path}`, {
       ...init,
       headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${apiKey()}` },
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
+      // Never follow a redirect: it could take the photo and TALAO_API_KEY to a
+      // host that tunnelOrigin would not allow.
+      redirect: "manual",
     });
   } catch (error) {
     if (timedOut(error)) throw new HttpError(504, TOO_SLOW);
     throw new HttpError(503, PC_OFF);
   }
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new HttpError(502, "O computador do modelo respondeu com um redirecionamento, que não sigo.");
+  }
+  return response;
 }
 
 interface Health { model_server: "up" | "down"; served_model: string | null; switching: boolean }
@@ -176,11 +185,17 @@ function toReadResult(invoice: PublicInvoice): ReadResult {
 const MODEL_ERRORS: Record<string, [number, string]> = {
   model_server_down: [503, "O modelo não está a correr no computador. Escolhe um modelo na app local (porta 8790)."],
   switching_model: [503, "O computador está a trocar de modelo. Tenta daqui a um minuto."],
+  busy: [503, "O computador do modelo está ocupado. Tenta daqui a pouco."],
+  unknown_model: [503, "O computador está a servir um modelo que a talão não conhece. Escolhe um modelo na app local (porta 8790)."],
+  model_start_failed: [504, "O modelo não arrancou no computador. Vê a janela do llama-server e tenta outra vez."],
   unsupported_image: [415, "Não consegui abrir esta imagem. Usa JPEG, PNG ou WebP."],
   too_large: [413, "A imagem é demasiado grande."],
   no_image: [400, "Não recebi nenhuma imagem."],
   unauthorized: [502, "O computador recusou a chave da API (TALAO_API_KEY diferente nos dois lados)."],
 };
+
+/** What Cloudflare answers, with its own HTML page, when the tunnel has no computer behind it. */
+const TUNNEL_DOWN = new Set([502, 503, 504, 530]);
 
 /**
  * Reads an invoice on the model's computer. `deadline` (ms since epoch) is when
@@ -200,6 +215,9 @@ export async function extract(image: ArrayBuffer, contentType: string, items: bo
     return null;
   }) as (PublicInvoice & { error?: { code?: string } }) | null;
   if (!response.ok || !payload) {
+    // No JSON and one of these: Cloudflare's own page (the computer or its tunnel
+    // is off; 530 is "origin unreachable"), not an answer from the app.
+    if (!payload && TUNNEL_DOWN.has(response.status)) throw new HttpError(503, PC_OFF);
     const [status, message] = MODEL_ERRORS[payload?.error?.code ?? ""] ?? [502, "O computador do modelo respondeu com um erro."];
     throw new HttpError(status, message);
   }
